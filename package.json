@@ -1,0 +1,325 @@
+{
+  "name": "dart-cleanforge",
+  "displayName": "Dart CleanForge",
+  "description": "Generate production-oriented Dart Models and domain Entities from JSON for Flutter Clean Architecture projects.",
+  "version": "0.4.0",
+  "publisher": "local-development",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Other"
+  ],
+  "keywords": [
+    "dart",
+    "flutter",
+    "json",
+    "clean architecture",
+    "model",
+    "entity",
+    "code generator",
+    "cleanforge"
+  ],
+  "activationEvents": [
+    "onCommand:dartCleanForge.generateModelAndEntity"
+  ],
+  "main": "./out/extension.js",
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test": "npm run compile && node out/test/run.js",
+    "package": "npx @vscode/vsce package --allow-missing-repository"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "dartCleanForge.generateModelAndEntity",
+        "title": "Generate Model & Entity from JSON",
+        "category": "Dart CleanForge"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "dartCleanForge.generateModelAndEntity",
+          "when": "editorHasSelection",
+          "group": "navigation@100"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Dart CleanForge",
+      "properties": {
+        "dartCleanForge.featuresRoot": {
+          "type": "string",
+          "default": "lib/features",
+          "description": "Workspace-relative root folder that contains feature folders."
+        },
+        "dartCleanForge.dataModelPath": {
+          "type": "string",
+          "default": "data/model",
+          "description": "Feature-relative path for generated model files."
+        },
+        "dartCleanForge.entityPath": {
+          "type": "string",
+          "default": "domain/entities",
+          "description": "Feature-relative path for generated entity files. The standard default is domain/entities."
+        },
+        "dartCleanForge.createFoldersIfMissing": {
+          "type": "boolean",
+          "default": true,
+          "description": "Create the configured feature/model/entity folders when they do not exist."
+        },
+        "dartCleanForge.fallbackToGeneratedFolder": {
+          "type": "boolean",
+          "default": true,
+          "description": "When configured folders cannot be used, write both files to the feature's generated folder."
+        },
+        "dartCleanForge.generatedPath": {
+          "type": "string",
+          "default": "generated",
+          "description": "Feature-relative fallback folder for generated files."
+        },
+        "dartCleanForge.modelSuffix": {
+          "type": "string",
+          "default": "Model",
+          "description": "Suffix used for generated model class names."
+        },
+        "dartCleanForge.entitySuffix": {
+          "type": "string",
+          "default": "Entity",
+          "description": "Suffix used for generated entity class names."
+        },
+        "dartCleanForge.useDataDataWrapper": {
+          "type": "boolean",
+          "default": true,
+          "description": "Use dataData(data: jsonDecode(response)) in the root model factory."
+        },
+        "dartCleanForge.dataWrapperFunction": {
+          "type": "string",
+          "default": "dataData",
+          "description": "Function name used to wrap jsonDecode(response)."
+        },
+        "dartCleanForge.dataConverterPath": {
+          "type": "string",
+          "default": "lib/core/utils/data_converter.dart",
+          "description": "Workspace-relative converter file. When set, its import is calculated relative to the generated model."
+        },
+        "dartCleanForge.dataConverterImport": {
+          "type": "string",
+          "default": "../../../../core/utils/data_converter.dart",
+          "description": "Fallback literal converter import when dataConverterPath cannot be resolved. The default matches data/model to lib/core."
+        },
+        "dartCleanForge.rootParserMode": {
+          "type": "string",
+          "enum": [
+            "stringResponse",
+            "map"
+          ],
+          "default": "stringResponse",
+          "enumDescriptions": [
+            "Root factory accepts {required String response}.",
+            "Root factory accepts decoded Map<String, dynamic> JSON, or List<dynamic> when the selected root is an array."
+          ],
+          "description": "Input type used by the root Model factory."
+        },
+        "dartCleanForge.sampleJsonMode": {
+          "type": "string",
+          "enum": [
+            "dataData",
+            "root",
+            "path"
+          ],
+          "default": "dataData",
+          "enumDescriptions": [
+            "Assume the pasted sample is a raw API response and infer the schema from sampleJsonPath when present; otherwise use the JSON root. This matches dataData extracting data.",
+            "Infer the schema from the complete pasted JSON root.",
+            "Require sampleJsonPath and infer the schema only from that object or array."
+          ],
+          "description": "Controls which part of the pasted sample JSON is used for schema inference. It does not add another runtime json['data'] access."
+        },
+        "dartCleanForge.sampleJsonPath": {
+          "type": "string",
+          "default": "data",
+          "description": "Dot-separated path used by sampleJsonMode dataData or path, for example data or data.result."
+        },
+        "dartCleanForge.nullableByDefault": {
+          "type": "boolean",
+          "default": false,
+          "description": "Mark every generated field nullable."
+        },
+        "dartCleanForge.objectFieldsNullable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Treat object-valued fields as nullable/optional because API objects are often omitted."
+        },
+        "dartCleanForge.listFieldsNullable": {
+          "type": "boolean",
+          "default": false,
+          "description": "Treat list-valued fields as nullable/optional by default."
+        },
+        "dartCleanForge.nestedDataFieldStyle": {
+          "type": "string",
+          "enum": [
+            "preserve",
+            "prefixParent",
+            "suffixParent"
+          ],
+          "default": "preserve",
+          "enumDescriptions": [
+            "Keep a JSON key named data as the Dart field name data.",
+            "For nested classes, rename data using the parent first, for example tokenData.",
+            "For nested classes, rename data using data first, for example dataToken."
+          ],
+          "description": "Automatic naming rule for nested JSON keys named data. Root response data is handled separately by sampleJsonMode."
+        },
+        "dartCleanForge.fieldNameOverrides": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Per-field Dart name overrides, for example {\"Token.data\": \"dataToken\"}. Keys may use <Class>.jsonKey or the full schema path."
+        },
+        "dartCleanForge.classNameOverrides": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Override nested class base names by schema path or <ParentClass>.jsonKey, for example {\"Login.token.data\": \"TokenPayload\"} or {\"Token.data\": \"TokenPayload\"}."
+        },
+        "dartCleanForge.emptyListItemType": {
+          "type": "string",
+          "default": "dynamic",
+          "description": "Dart item type used when an array is empty and its type cannot be inferred.",
+          "enum": [
+            "dynamic",
+            "String",
+            "int",
+            "double",
+            "bool",
+            "DateTime"
+          ]
+        },
+        "dartCleanForge.rootArrayFieldName": {
+          "type": "string",
+          "default": "items",
+          "description": "Field name used when the selected JSON schema root is an array."
+        },
+        "dartCleanForge.inferDateTime": {
+          "type": "boolean",
+          "default": false,
+          "description": "Infer DateTime for ISO-8601 date/time strings and generate DateTime.parse/toIso8601String code."
+        },
+        "dartCleanForge.sortFieldsAlphabetically": {
+          "type": "boolean",
+          "default": false,
+          "description": "Sort generated fields alphabetically instead of preserving first-seen JSON key order."
+        },
+        "dartCleanForge.useConstConstructors": {
+          "type": "boolean",
+          "default": true,
+          "description": "Generate const constructors for immutable Model and Entity classes."
+        },
+        "dartCleanForge.generateMapFactory": {
+          "type": "boolean",
+          "default": false,
+          "description": "With stringResponse mode, also generate a reusable fromMap() factory (or fromList() for a root array) and delegate the String response factory to it."
+        },
+        "dartCleanForge.generateToJson": {
+          "type": "boolean",
+          "default": false,
+          "description": "Generate toJson() methods in Model classes. Entity classes remain serialization-free."
+        },
+        "dartCleanForge.fileHeader": {
+          "type": "string",
+          "default": "",
+          "description": "Optional text inserted at the top of every generated Dart file, for example // Generated by Dart CleanForge."
+        },
+        "dartCleanForge.importStyle": {
+          "type": "string",
+          "enum": [
+            "relative",
+            "package"
+          ],
+          "default": "relative",
+          "enumDescriptions": [
+            "Generate imports relative to the Model file.",
+            "Generate package: imports when targets are inside lib and a package name is available."
+          ],
+          "description": "Import style used for generated Entity and resolved data converter imports."
+        },
+        "dartCleanForge.packageName": {
+          "type": "string",
+          "default": "",
+          "description": "Optional Flutter/Dart package name used for package: imports. When empty, Dart CleanForge reads name from pubspec.yaml."
+        },
+        "dartCleanForge.jsonInputSource": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "selection",
+            "clipboard",
+            "prompt"
+          ],
+          "default": "auto",
+          "enumDescriptions": [
+            "Use selected JSON first, then clipboard, then prompt.",
+            "Require selected editor text.",
+            "Require clipboard text.",
+            "Always ask for pasted JSON."
+          ],
+          "description": "Source used to obtain the JSON sample."
+        },
+        "dartCleanForge.overwriteBehavior": {
+          "type": "string",
+          "enum": [
+            "ask",
+            "overwrite",
+            "skip"
+          ],
+          "default": "ask",
+          "enumDescriptions": [
+            "Ask before replacing existing files.",
+            "Replace existing files without confirmation.",
+            "Do not generate when either target file already exists."
+          ],
+          "description": "Behavior when a generated target file already exists."
+        },
+        "dartCleanForge.openAfterGeneration": {
+          "type": "string",
+          "enum": [
+            "ask",
+            "model",
+            "entity",
+            "none"
+          ],
+          "default": "ask",
+          "enumDescriptions": [
+            "Show buttons to open either generated file.",
+            "Open the generated Model automatically.",
+            "Open the generated Entity automatically.",
+            "Only show a success message."
+          ],
+          "description": "What to open after successful generation."
+        },
+        "dartCleanForge.formatGeneratedFiles": {
+          "type": "boolean",
+          "default": true,
+          "description": "Ask the installed Dart formatter to format generated files when available."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.6.0",
+    "typescript": "^5.8.3"
+  },
+  "icon": "images/icon.png"
+}
