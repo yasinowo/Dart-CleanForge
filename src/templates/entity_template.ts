@@ -2,10 +2,13 @@ import { ClassSchema, DartType, GeneratorOptions, ParsedSchema } from '../genera
 
 export function renderEntityFile(schema: ParsedSchema, options: GeneratorOptions): string {
   const header = renderFileHeader(options.fileHeader);
+  const imports = [...new Set(options.additionalEntityImports ?? [])]
+    .map((value) => `import '${value}';`)
+    .join('\n');
   const classes = schema.classes
     .map((classSchema) => renderEntityClass(classSchema, options))
     .join('\n\n');
-  return `${header}${classes}\n`;
+  return `${header}${imports ? `${imports}\n\n` : ''}${classes}\n`;
 }
 
 function renderFileHeader(value: string): string {
@@ -40,6 +43,11 @@ function renderType(type: DartType, options: GeneratorOptions): string {
       const itemType = renderType(type.itemType, options);
       const itemNullable = nullableMarker(type.itemNullable, type.itemType);
       return `List<${itemType}${itemNullable}>`;
+    }
+    case 'map': {
+      const valueType = renderType(type.valueType, options);
+      const valueNullable = nullableMarker(type.valueNullable, type.valueType);
+      return `Map<String, ${valueType}${valueNullable}>`;
     }
   }
 }

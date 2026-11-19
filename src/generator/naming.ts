@@ -2,11 +2,11 @@ const dartReservedWords = new Set([
   'abstract', 'as', 'assert', 'async', 'await', 'base', 'break', 'case',
   'catch', 'class', 'const', 'continue', 'covariant', 'default', 'deferred',
   'do', 'dynamic', 'else', 'enum', 'export', 'extends', 'extension', 'external',
-  'factory', 'false', 'final', 'finally', 'for', 'Function', 'get', 'hide',
+  'factory', 'false', 'final', 'finally', 'for', 'Function', 'get', 'hashCode', 'hide',
   'if', 'implements', 'import', 'in', 'interface', 'is', 'late', 'library',
-  'mixin', 'new', 'null', 'of', 'on', 'operator', 'part', 'required', 'rethrow',
-  'return', 'sealed', 'set', 'show', 'static', 'super', 'switch', 'sync',
-  'this', 'throw', 'true', 'try', 'typedef', 'var', 'void', 'when', 'while',
+  'mixin', 'new', 'noSuchMethod', 'null', 'of', 'on', 'operator', 'part', 'required', 'rethrow',
+  'return', 'runtimeType', 'sealed', 'set', 'show', 'static', 'super', 'switch', 'sync',
+  'this', 'throw', 'toString', 'true', 'try', 'typedef', 'var', 'void', 'when', 'while',
   'with', 'yield'
 ]);
 
@@ -24,7 +24,7 @@ export function splitWords(value: string): string[] {
 export function toPascalCase(value: string): string {
   const words = splitWords(value);
   const result = words.map(capitalize).join('');
-  return ensureIdentifierStart(result || 'Generated');
+  return safeDartIdentifier(ensureIdentifierStart(result || 'Generated'));
 }
 
 export function toCamelCase(value: string): string {
@@ -66,4 +66,12 @@ function capitalize(value: string): string {
 
 function ensureIdentifierStart(value: string): string {
   return /^[A-Za-z_]/.test(value) ? value : `value${value}`;
+}
+
+export function toModelFileName(value: string): string {
+  return `${toSnakeCase(value)}_model.dart`;
+}
+
+export function toEntityFileName(value: string): string {
+  return `${toSnakeCase(value)}_entity.dart`;
 }

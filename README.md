@@ -1,6 +1,6 @@
 # Dart CleanForge
 
-Dart CleanForge is a VS Code extension that generates production-oriented Dart `Model` and domain `Entity` files from JSON for Flutter projects that use a Clean Architecture-style feature structure.
+Dart CleanForge is a VS Code extension that generates Dart `Model` and domain `Entity` files from JSON, creates a default Clean Architecture feature structure, and adds a Model-based `UseCase` template.
 
 It is template-based and intentionally keeps serialization concerns in Models while Entities contain only immutable fields and constructors.
 
@@ -9,23 +9,31 @@ It is template-based and intentionally keeps serialization concerns in Models wh
 The defaults follow this structure:
 
 ```text
-lib/features/<feature>/data/model/<name>_model.dart
-lib/features/<feature>/domain/entities/<name>_entity.dart
+lib/features/<feature>/
+  data/
+    datasources/<feature>_remote_data_source.dart
+    model/<name>_model.dart
+    repositories_impl/<feature>_repository_impl.dart
+  domain/
+    entities/<name>_entity.dart
+    repositories/<feature>_repository.dart
+    usecases/<feature>_<name>_usecase.dart
+  presentation/
+    view/<feature>_view.dart
+    controller/<feature>_controller.dart
 ```
 
-The default root factory always accepts a string response:
+The default root factory accepts the already-extracted API payload as `innerData`:
 
 ```dart
-factory AppConfigModel.fromJson({required String response}) {
-  final Map<String, dynamic> json = dataData(data: jsonDecode(response));
-
+factory AppConfigModel.fromJson({required Map<String, dynamic> innerData}) {
   return AppConfigModel(
-    // fields inferred from the object returned by dataData(...)
+    // fields are read directly from innerData
   );
 }
 ```
 
-`dataData(...)` is assumed to extract the API wrapper, usually the root `data` key. Given this sample:
+Extract and decode the API response before calling the Model, for example with your shared `extractData<T>()` helper. The Model does not decode a response string or unwrap the API's `data` key. Given this sample:
 
 ```json
 {
@@ -38,24 +46,73 @@ factory AppConfigModel.fromJson({required String response}) {
 
 the default result is a flat `AppConfigModel` and `AppConfigEntity`. Redundant `AppConfigDataModel` and `AppConfigDataEntity` classes are not generated.
 
-Wrapper extraction is used only for schema inference. Generated code does not access `json['data']` again after calling `dataData(...)`.
+By default, `sampleJsonMode: dataData` still lets the generator infer fields from the `data` object in a raw API response. This affects schema inference only; generated Model code reads the extracted map through `innerData`.
 
 ## Usage
 
-Run **Dart CleanForge: Generate Model & Entity from JSON** from the Command Palette or the editor context menu when JSON is selected.
+Open **Dart CleanForge** from the VS Code Activity Bar. The sidebar is the primary workflow: connect Swagger/OpenAPI, search APIs or Models, select multiple endpoints with checkboxes, and press **Generate Feature**. The Command Palette Generator Hub remains available as a fallback/compatibility entry point. You can also press **Ctrl+Shift+P**, search **Dart CleanForge**, and run **Dart CleanForge: Open View** to open and focus the sidebar directly.
+
+The classic JSON workflow is also available from the sidebar and directly from the editor context menu when JSON is selected. It remains supported and continues to use the existing selected-text, clipboard, or paste behavior.
 
 The extension then:
 
-1. asks for a feature folder, such as `feature_app_config`;
-2. asks for a root class, such as `AppConfig`;
+1. asks for a feature folder, such as `auth`;
+2. asks for a Model base name, such as `Login` (the extension adds the configured `Model` and `Entity` suffixes);
 3. obtains JSON from selected text, clipboard, or a paste prompt;
 4. safely removes trailing commas before `}` and `]`;
 5. infers primitives, nested objects, arrays, nullability, missing fields, and optional ISO-8601 `DateTime` values;
 6. generates separate Model and Entity files;
-7. calculates imports from the actual output paths;
-8. creates missing output folders or uses the configured fallback;
-9. handles existing files according to the overwrite setting;
-10. formats generated Dart files when a formatter is available.
+7. creates the default DataSource, Repository, View, and Controller templates when those files are missing;
+8. generates a UseCase template whose return type is the root Entity;
+9. calculates imports from the actual output paths and detects a project `UseCase` base class when possible;
+10. asks for explicit confirmation before replacing existing Model, Entity, or UseCase files;
+11. preserves existing DataSource, Repository, View, and Controller files;
+12. formats generated Dart files when a formatter is available.
+
+## Swagger / OpenAPI connection
+
+Use **Connect Swagger / OpenAPI** in the Dart CleanForge sidebar (or the matching Command Palette command).
+The connection flow supports:
+
+- a direct HTTP/HTTPS URL that returns an OpenAPI document (not the Swagger UI HTML page);
+- a local `.json`, `.yaml`, or `.yml` specification file;
+- Swagger 2.0 and OpenAPI 3.x;
+- JSON and YAML document formats.
+
+After importing, CleanForge validates the specification and the sidebar shows connection status, API/Model counts, a shared search box, API checkboxes, and expandable Model fields. Search covers endpoint paths, HTTP methods, summaries, operation IDs, tags, parameter names, schema names, and nested schema field names. The legacy searchable QuickPick browser remains available through **Dart CleanForge: Browse Connected APIs & Models**. Use **Refresh** in the sidebar (or the view title) to reload the same connected URL/file without reconnecting it.
+
+The parsed specification and its source reference are saved in the current VS Code workspace state. Generation uses the actual OpenAPI response schemas and local `$ref` relationships rather than inferring fields from example JSON.
+
+### Generate a Feature from selected APIs
+
+In the sidebar, search and tick the APIs that belong to the Feature, then press **Generate Feature**. The selection is kept in workspace state while you browse between APIs and Models. Search terms include method, path, summary, operation ID, tags, parameter names, inline request/response schema fields, referenced schema names, and nested schema property names. After pressing Generate, enter the Feature name and confirm the same safe generation preview used by the Command Palette flow. The old multi-select QuickPick command remains available for keyboard-first users.
+
+Only selected endpoints are used. The generator follows the supplied project reference layout: `bindings/`, `data/datasources/`, `data/model/`, `data/repositories_impl/`, `domain/entities/`, `domain/repositories/`, `domain/usecases/`, `param/`, `presentation/controllers/`, and `presentation/views/`. It creates the API Provider, Model, Entity, Params, Repository contract, Repository implementation, UseCases, Binding, and starter presentation files. Each distinct selected response schema gets a root Model/Entity pair; shared component schemas are reused, and nested object schemas are emitted as additional classes inside that pair of files, matching the supplied `TurnListModel` pattern. OpenAPI Feature layouts are registered through `OpenApiFeatureTemplate`; the current reference layout is registered by default, and the template picker appears automatically when additional layouts are registered. Response payload shape determines the `CResponse` getter: object responses use `innerDataMap` (or `innerDataMapOrNull` for nullable objects), list responses use `innerDataList`, and primitive responses use the corresponding primitive getter. Because the supplied `CResponse.innerDataValue` unwraps a top-level `data` key, the generator also unwraps a documented response-envelope `data` property before selecting the getter and Model/Entity type; optional envelope data is guarded and produces a nullable return type. Empty responses generate `Future<void>` methods. Root map responses with primitive values generate typed `Map<String, T>` return values; nested map properties (including maps of referenced objects) are represented in Model/Entity fields.
+
+JSON object and array request bodies with supported schemas generate typed request DTOs under `param/`, with `toJson()` methods. When an operation has multiple inputs, the generated Params class groups path/query/header inputs and the body DTO; a single required input can remain a direct Repository/UseCase parameter. Primitive request bodies and map bodies are passed with their inferred Dart map/value types; complex map payloads may still need manual review. Repository implementations follow the reference pattern: call the Provider, check `response.isSuccess`, throw `ApiException.fromResponse(response)` on failure, read the matching `CResponse.innerData*` getter, convert Model to Entity, and expose `cancelPendingRequests()`.
+
+### Safe incremental generation and manual code
+
+Generation is additive and does not delete files when endpoints are deselected or disappear from a later Swagger document.
+
+- New files are created only when their target does not already exist.
+- Existing API Provider, Repository, and Repository implementation files merge new methods and imports while preserving user-owned members.
+- A previously generated method is updated only when its current source still matches the last generated snapshot and its Swagger-derived template has changed. If the method body has manual edits, it is preserved and a conflict is reported. A same-named method without a matching manifest snapshot is treated as user-owned.
+- Existing Binding files receive new UseCase registrations. Existing Controllers are preserved; newly generated UseCases are not injected into an existing Controller automatically, so add those constructor fields/injections manually when the UI needs them.
+- Model, Entity, Params, request DTO, UseCase, Controller, and View files are tracked in `lib/features/<feature>/.dart_cleanforge/manifest.json` by content hash. A generated file is updated only while its contents still match the last generated version. If it has manual edits, CleanForge preserves it and reports a conflict instead of overwriting it.
+- Aggregate methods have per-method snapshots. An untouched generated method can be safely regenerated when its selected Swagger operation changes; a manually edited method is never replaced.
+- Deselecting an API or removing it from Swagger never deletes its previously generated files or methods. Refresh the connected specification and select an operation again to update its generated code.
+- Generation preflights all output paths and rolls back completed file writes if a later write fails. Existing files are never deleted.
+
+This means adding a new API does not recreate the whole Feature and does not remove custom code. The manifest is project-local metadata; if it is deleted, existing files are treated as user-owned and are preserved.
+
+The classic JSON workflow remains independent and unchanged.
+
+Local JSON Pointer `$ref` relationships and recursive `allOf` composition are resolved. Current limitations: authenticated Swagger-spec URLs (custom request headers) and external URL/file `$ref` resolution are not included; use a public spec URL or local file. The connected source itself can be refreshed from the sidebar without reconnecting it. OpenAPI security schemes are not translated into new authentication code: declared security requirements leave the API client's default authentication behaviour intact, while an explicit empty `security: []` disables `needToken`. `oneOf`/`anyOf` unions, enum value enforcement, binary uploads, cookie/formData parameters, and some nonstandard path/header/query serialization styles and HTTP methods outside GET/POST/PUT/PATCH/DELETE are not fully modeled; unsupported methods stop generation, while unsupported parameter styles receive warnings and may require manual review. Root map responses with complex object/list values are exposed as `dynamic` map values. The API Provider follows the supplied Turn Provider pattern: `needToken: false` is passed to `_requester.request` (not `DioConfig`), while request `data` and optional headers are placed in `DioConfig`. The API base URL remains the responsibility of the existing `apiClient` configuration. Confirm that your networking layer exposes the `DioConfig.data` and `DioConfig.headers` fields before generating endpoints that use them.
+
+The manifest format is upgraded automatically when the Feature is generated again. If a Feature has a legacy manifest without per-method snapshots, existing aggregate methods are conservatively treated as user-owned: new methods can still be added, but existing methods are not automatically rewritten. If the manifest is deleted, existing files and methods are likewise treated as user-owned. No automatic cleanup/deletion is performed.
+
+You can generate multiple independent Models inside one Feature by entering the same Feature name each time and using a different Model base name. For example, `auth` + `Login` creates `login_model.dart` and `login_entity.dart`; `auth` + `Register` creates separate `register_model.dart` and `register_entity.dart` files. Reusing the same Model base name triggers a confirmation before those two target files are replaced.
 
 A complete generated example is available in:
 
@@ -63,6 +120,30 @@ A complete generated example is available in:
 examples/app_config_model.dart
 examples/app_config_entity.dart
 ```
+
+## Feature structure and UseCase template
+
+When `generateFeatureStructure` is enabled (the default), CleanForge creates missing folders and starter files for the configured Feature. The DataSource, Repository contract, Repository implementation, View, and Controller files are intentionally minimal starting points; they do not invent API methods or application-specific behavior.
+
+The Model and Entity files are generated from the supplied JSON. The UseCase is generated from the Feature name and root Model name, and returns the corresponding Entity directly:
+
+```dart
+class AuthGetLoginUsecase extends UseCase<LoginEntity?, dynamic> {
+  final AuthRepository repository;
+
+  AuthGetLoginUsecase({required this.repository});
+
+  @override
+  Future<LoginEntity?> call(dynamic param) async {
+    // TODO: Replace with the appropriate repository method.
+    throw UnimplementedError();
+  }
+}
+```
+
+There is no `DataState` wrapper. The `dynamic param` and `UnimplementedError` are deliberate placeholders: a JSON response describes the output Entity, but it cannot tell the generator what input parameters or repository operation a particular UseCase needs. Replace them with the operation's real parameter and repository call.
+
+CleanForge searches the workspace for a Dart file declaring `UseCase<...>` and uses that import when found. If it cannot detect the base class, it uses `dartCleanForge.useCaseBaseImport`; adjust that setting if your base class lives elsewhere. Existing Model, Entity, and UseCase files are replaced only after confirmation. Existing scaffold files are never overwritten; only missing ones are created.
 
 ## Recommended project settings
 
@@ -73,12 +154,21 @@ These values are the extension defaults:
   "dartCleanForge.featuresRoot": "lib/features",
   "dartCleanForge.dataModelPath": "data/model",
   "dartCleanForge.entityPath": "domain/entities",
+  "dartCleanForge.dataSourcePath": "data/datasources",
+  "dartCleanForge.repositoryImplPath": "data/repositories_impl",
+  "dartCleanForge.repositoryPath": "domain/repositories",
+  "dartCleanForge.useCasePath": "domain/usecases",
+  "dartCleanForge.viewPath": "presentation/view",
+  "dartCleanForge.controllerPath": "presentation/controller",
+  "dartCleanForge.generateFeatureStructure": true,
+  "dartCleanForge.useCaseBaseImport": "../../../../core/usecase/usecase.dart",
+  "dartCleanForge.swaggerUseCaseBaseImport": "../../../../core/resources/data_state.dart",
   "dartCleanForge.createFoldersIfMissing": true,
   "dartCleanForge.fallbackToGeneratedFolder": true,
   "dartCleanForge.generatedPath": "generated",
 
-  "dartCleanForge.rootParserMode": "stringResponse",
-  "dartCleanForge.useDataDataWrapper": true,
+  "dartCleanForge.rootParserMode": "map",
+  "dartCleanForge.useDataDataWrapper": false,
   "dartCleanForge.dataWrapperFunction": "dataData",
   "dartCleanForge.dataConverterPath": "lib/core/utils/data_converter.dart",
   "dartCleanForge.dataConverterImport": "../../../../core/utils/data_converter.dart",
@@ -107,7 +197,6 @@ These values are the extension defaults:
   "dartCleanForge.importStyle": "relative",
   "dartCleanForge.packageName": "",
   "dartCleanForge.jsonInputSource": "auto",
-  "dartCleanForge.overwriteBehavior": "ask",
   "dartCleanForge.openAfterGeneration": "ask",
   "dartCleanForge.formatGeneratedFiles": true
 }
@@ -117,7 +206,7 @@ These values are the extension defaults:
 
 ### `dataData` — default
 
-The pasted JSON is treated as a raw API response. Schema inference uses `sampleJsonPath`, which defaults to `data`, matching the value expected from `dataData(...)`.
+The pasted JSON is treated as a raw API response. Schema inference uses `sampleJsonPath`, which defaults to `data`. This only selects the object used to infer fields; the generated Model receives that extracted object as `innerData`.
 
 Both wrapped and already-unwrapped samples are accepted:
 
@@ -150,41 +239,52 @@ Only a required custom path becomes the schema:
 }
 ```
 
-## Alternative parsing styles
+## Model input contract
 
-The project default remains:
+The recommended default is `rootParserMode: map`. For an object root, this generates:
 
 ```dart
-factory LoginModel.fromJson({required String response})
+factory LoginModel.fromJson({required Map<String, dynamic> innerData}) {
+  return LoginModel(
+    accessToken: innerData['access_token'] as String,
+  );
+}
 ```
 
-A project that decodes HTTP responses outside the Model can accept decoded JSON instead:
+Nested Models use the same named `innerData` parameter. Nested object maps are assigned to explicitly typed local variables before constructing the parent Model:
+
+```dart
+factory LoginModel.fromJson({required Map<String, dynamic> innerData}) {
+  final Map<String, dynamic>? tokenData =
+      innerData['token'] as Map<String, dynamic>?;
+
+  return LoginModel(
+    token: tokenData == null
+        ? null
+        : TokenModel.fromJson(innerData: tokenData),
+  );
+}
+
+factory TokenModel.fromJson({required Map<String, dynamic> innerData}) {
+  return TokenModel(
+    value: innerData['value'] as String,
+  );
+}
+```
+
+This keeps responsibilities separate: a shared `extractData<Map<String, dynamic>>(data: response)` helper extracts the API payload, and each Model only maps `innerData` to typed fields. The Entity remains independent of JSON parsing.
+
+For backward compatibility, `rootParserMode: stringResponse` remains available. It generates the legacy `fromJson({required String response})` factory and can use `dataWrapperFunction` / `dataConverterPath` to decode and unwrap the response inside the Model.
 
 ```json
 {
-  "dartCleanForge.rootParserMode": "map",
+  "dartCleanForge.rootParserMode": "stringResponse",
   "dartCleanForge.useDataDataWrapper": false,
-  "dartCleanForge.sampleJsonMode": "root"
+  "dartCleanForge.dataWrapperFunction": "dataData"
 }
 ```
 
-For an object root this produces:
-
-```dart
-factory LoginModel.fromJson(Map<String, dynamic> json)
-```
-
-For an array root it produces a `List<dynamic>` factory and stores the generated list in the field configured by `rootArrayFieldName`.
-
-A reusable helper can also be generated without changing the required string-response factory:
-
-```json
-{
-  "dartCleanForge.generateMapFactory": true
-}
-```
-
-This adds `fromMap(...)` for object roots or `fromList(...)` for array roots and delegates the root string factory to it.
+`generateMapFactory` is retained for the legacy string-response mode; it adds a reusable named-parameter `fromMap({required Map<String, dynamic> innerData})` or `fromList({required List<dynamic> innerData})` helper and delegates the response factory to it. The `useDataDataWrapper` option is also legacy-only and defaults to `false`.
 
 ## Naming rules
 
@@ -297,11 +397,9 @@ JSON input can be controlled with `jsonInputSource`:
 auto | selection | clipboard | prompt
 ```
 
-Existing target files can be handled with `overwriteBehavior`:
+If either generated target file already exists, Dart CleanForge always shows a modal confirmation before writing. Confirming replaces only the existing target file(s) with the newly generated content; declining leaves both targets untouched. Other Models and files in the Feature are not modified.
 
-```text
-ask | overwrite | skip
-```
+The old `dartCleanForge.overwriteBehavior` setting is retained only for compatibility with existing VS Code settings and is ignored. Silent overwrite and automatic skip are no longer supported.
 
 Post-generation behavior can be controlled with `openAfterGeneration`:
 
@@ -340,3 +438,14 @@ Before publishing:
 5. authenticate VSCE and run `npx @vscode/vsce publish`.
 
 Changing `publisher` changes the full Marketplace extension identifier. It does not change command IDs or the `dartCleanForge.*` settings namespace.
+
+## Local build
+
+On Windows, configure your preferred npm registry (if you use a mirror), then run the included build script:
+
+```powershell
+npm config set registry https://your-npm-mirror.example/
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+The script installs the locked dependencies, compiles TypeScript, runs VSIX packaging, and writes the extension package to `dist/`. If `node_modules` is already installed, use `-SkipInstall` to skip `npm ci`. When the lockfile contains absolute tarball URLs from the build environment, the script temporarily rewrites those URLs to the registry currently configured in npm and restores the original lockfile after dependency installation.

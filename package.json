@@ -1,8 +1,8 @@
 {
   "name": "dart-cleanforge",
   "displayName": "Dart CleanForge",
-  "description": "Generate production-oriented Dart Models and domain Entities from JSON for Flutter Clean Architecture projects.",
-  "version": "0.4.0",
+  "description": "Generate Dart Models, Entities, and Clean Architecture templates from JSON or Swagger / OpenAPI schemas.",
+  "version": "0.6.0",
   "publisher": "local-development",
   "license": "MIT",
   "engines": {
@@ -20,10 +20,23 @@
     "model",
     "entity",
     "code generator",
-    "cleanforge"
+    "cleanforge",
+    "usecase",
+    "feature scaffold",
+    "clean architecture templates",
+    "swagger",
+    "openapi",
+    "api schema"
   ],
   "activationEvents": [
-    "onCommand:dartCleanForge.generateModelAndEntity"
+    "onCommand:dartCleanForge.generateModelAndEntity",
+    "onCommand:dartCleanForge.connectOpenApi",
+    "onCommand:dartCleanForge.openGenerator",
+    "onCommand:dartCleanForge.browseOpenApi",
+    "onCommand:dartCleanForge.generateFeatureFromOpenApi",
+    "onView:dartCleanForge.sidebar",
+    "onCommand:dartCleanForge.openSidebar",
+    "onCommand:dartCleanForge.refreshOpenApi"
   ],
   "main": "./out/extension.js",
   "scripts": {
@@ -37,8 +50,40 @@
     "commands": [
       {
         "command": "dartCleanForge.generateModelAndEntity",
-        "title": "Generate Model & Entity from JSON",
+        "title": "Generate Model & Entity from JSON Value (Classic)",
         "category": "Dart CleanForge"
+      },
+      {
+        "command": "dartCleanForge.connectOpenApi",
+        "title": "Connect Swagger / OpenAPI Specification",
+        "category": "Dart CleanForge",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "dartCleanForge.openGenerator",
+        "title": "Open Generator Hub (JSON / Swagger)",
+        "category": "Dart CleanForge"
+      },
+      {
+        "command": "dartCleanForge.browseOpenApi",
+        "title": "Browse Connected APIs & Models",
+        "category": "Dart CleanForge"
+      },
+      {
+        "command": "dartCleanForge.generateFeatureFromOpenApi",
+        "title": "Generate Feature from Selected Swagger APIs",
+        "category": "Dart CleanForge"
+      },
+      {
+        "command": "dartCleanForge.openSidebar",
+        "title": "Open View",
+        "category": "Dart CleanForge"
+      },
+      {
+        "command": "dartCleanForge.refreshOpenApi",
+        "title": "Refresh Connected Swagger / OpenAPI",
+        "category": "Dart CleanForge",
+        "icon": "$(refresh)"
       }
     ],
     "menus": {
@@ -47,6 +92,27 @@
           "command": "dartCleanForge.generateModelAndEntity",
           "when": "editorHasSelection",
           "group": "navigation@100"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "dartCleanForge.generateModelAndEntity",
+          "when": "false"
+        },
+        {
+          "command": "dartCleanForge.openSidebar"
+        }
+      ],
+      "views/title": [
+        {
+          "command": "dartCleanForge.refreshOpenApi",
+          "when": "view == dartCleanForge.sidebar",
+          "group": "navigation@1"
+        },
+        {
+          "command": "dartCleanForge.connectOpenApi",
+          "when": "view == dartCleanForge.sidebar",
+          "group": "navigation@2"
         }
       ]
     },
@@ -67,6 +133,51 @@
           "type": "string",
           "default": "domain/entities",
           "description": "Feature-relative path for generated entity files. The standard default is domain/entities."
+        },
+        "dartCleanForge.dataSourcePath": {
+          "type": "string",
+          "default": "data/datasources",
+          "description": "Feature-relative path for the default DataSource template."
+        },
+        "dartCleanForge.repositoryImplPath": {
+          "type": "string",
+          "default": "data/repositories_impl",
+          "description": "Feature-relative path for the default Repository implementation template."
+        },
+        "dartCleanForge.repositoryPath": {
+          "type": "string",
+          "default": "domain/repositories",
+          "description": "Feature-relative path for the default Repository contract template."
+        },
+        "dartCleanForge.useCasePath": {
+          "type": "string",
+          "default": "domain/usecases",
+          "description": "Feature-relative path for the generated UseCase."
+        },
+        "dartCleanForge.viewPath": {
+          "type": "string",
+          "default": "presentation/view",
+          "description": "Feature-relative path for the default View template."
+        },
+        "dartCleanForge.controllerPath": {
+          "type": "string",
+          "default": "presentation/controller",
+          "description": "Feature-relative path for the default Controller template."
+        },
+        "dartCleanForge.generateFeatureStructure": {
+          "type": "boolean",
+          "default": true,
+          "description": "Create missing Clean Architecture directories and default templates, and generate a UseCase for the current Model."
+        },
+        "dartCleanForge.useCaseBaseImport": {
+          "type": "string",
+          "default": "../../../../core/usecase/usecase.dart",
+          "description": "Fallback import used for the project UseCase base class when it cannot be detected automatically."
+        },
+        "dartCleanForge.swaggerUseCaseBaseImport": {
+          "type": "string",
+          "default": "../../../../core/resources/data_state.dart",
+          "description": "Fallback import used by Swagger-generated UseCases when the project UseCase base class cannot be detected automatically."
         },
         "dartCleanForge.createFoldersIfMissing": {
           "type": "boolean",
@@ -95,23 +206,23 @@
         },
         "dartCleanForge.useDataDataWrapper": {
           "type": "boolean",
-          "default": true,
-          "description": "Use dataData(data: jsonDecode(response)) in the root model factory."
+          "default": false,
+          "description": "In legacy stringResponse mode, extract the API data wrapper inside the Model factory."
         },
         "dartCleanForge.dataWrapperFunction": {
           "type": "string",
           "default": "dataData",
-          "description": "Function name used to wrap jsonDecode(response)."
+          "description": "Function name used to extract the wrapper in legacy stringResponse mode."
         },
         "dartCleanForge.dataConverterPath": {
           "type": "string",
           "default": "lib/core/utils/data_converter.dart",
-          "description": "Workspace-relative converter file. When set, its import is calculated relative to the generated model."
+          "description": "Legacy stringResponse converter file. When set, its import is calculated relative to the generated model."
         },
         "dartCleanForge.dataConverterImport": {
           "type": "string",
           "default": "../../../../core/utils/data_converter.dart",
-          "description": "Fallback literal converter import when dataConverterPath cannot be resolved. The default matches data/model to lib/core."
+          "description": "Fallback literal converter import for legacy stringResponse mode."
         },
         "dartCleanForge.rootParserMode": {
           "type": "string",
@@ -119,12 +230,12 @@
             "stringResponse",
             "map"
           ],
-          "default": "stringResponse",
+          "default": "map",
           "enumDescriptions": [
-            "Root factory accepts {required String response}.",
-            "Root factory accepts decoded Map<String, dynamic> JSON, or List<dynamic> when the selected root is an array."
+            "Legacy root factory accepts {required String response} and decodes JSON inside the Model.",
+            "Root factory accepts {required Map<String, dynamic> innerData}. For array roots it accepts {required List<dynamic> innerData}."
           ],
-          "description": "Input type used by the root Model factory."
+          "description": "Input type used by the root Model factory. The recommended default is an already-extracted innerData map."
         },
         "dartCleanForge.sampleJsonMode": {
           "type": "string",
@@ -283,12 +394,8 @@
             "skip"
           ],
           "default": "ask",
-          "enumDescriptions": [
-            "Ask before replacing existing files.",
-            "Replace existing files without confirmation.",
-            "Do not generate when either target file already exists."
-          ],
-          "description": "Behavior when a generated target file already exists."
+          "deprecationMessage": "This legacy setting is ignored. Dart CleanForge always asks for confirmation before replacing existing generated files.",
+          "description": "Deprecated compatibility setting. Existing target files always require explicit confirmation before replacement."
         },
         "dartCleanForge.openAfterGeneration": {
           "type": "string",
@@ -313,6 +420,24 @@
           "description": "Ask the installed Dart formatter to format generated files when available."
         }
       }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "dartCleanForge",
+          "title": "Dart CleanForge",
+          "icon": "images/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "dartCleanForge": [
+        {
+          "type": "webview",
+          "id": "dartCleanForge.sidebar",
+          "name": "Generator"
+        }
+      ]
     }
   },
   "devDependencies": {
@@ -321,5 +446,8 @@
     "@vscode/vsce": "^3.6.0",
     "typescript": "^5.8.3"
   },
-  "icon": "images/icon.png"
+  "icon": "images/icon.png",
+  "dependencies": {
+    "js-yaml": "^4.1.1"
+  }
 }

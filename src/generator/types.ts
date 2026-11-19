@@ -3,7 +3,8 @@ export type PrimitiveDartType = 'String' | 'int' | 'double' | 'bool' | 'DateTime
 export type DartType =
   | { kind: 'primitive'; name: PrimitiveDartType }
   | { kind: 'object'; classBaseName: string }
-  | { kind: 'list'; itemType: DartType; itemNullable: boolean };
+  | { kind: 'list'; itemType: DartType; itemNullable: boolean }
+  | { kind: 'map'; valueType: DartType; valueNullable: boolean };
 
 export interface FieldSchema {
   jsonKey: string;
@@ -46,11 +47,14 @@ export interface ParserOptions {
 
 export interface GeneratorOptions {
   modelSuffix: string;
+  nestedModelSuffix?: string;
   entitySuffix: string;
   rootParserMode: 'stringResponse' | 'map';
   useDataDataWrapper: boolean;
   dataWrapperFunction: string;
   entityImport: string;
+  additionalModelImports?: string[];
+  additionalEntityImports?: string[];
   dataConverterImport?: string;
   useConstConstructors: boolean;
   generateMapFactory: boolean;

@@ -16,6 +16,38 @@ export function renderModelFile(schema: ParsedSchema, options: GeneratorOptions)
   return `${header}${imports}${classes}\n`;
 }
 
+/** Render an outbound request DTO. Unlike response Models, request DTOs do not create Entities or fromJson factories. */
+export function renderRequestParamFile(schema: ParsedSchema, options: GeneratorOptions): string {
+  const header = renderFileHeader(options.fileHeader);
+  const classes = schema.classes
+    .map((classSchema) => renderRequestParamClass(classSchema, schema, options))
+    .join('\n\n');
+  return `${header}${classes}\n`;
+}
+
+function renderRequestParamClass(
+  classSchema: ClassSchema,
+  schema: ParsedSchema,
+  options: GeneratorOptions,
+): string {
+  const classSuffix = classSchema.isRoot ? options.modelSuffix : (options.nestedModelSuffix ?? options.modelSuffix);
+  const className = `${classSchema.baseName}${classSuffix}`;
+  const fields = classSchema.fields
+    .map((field) => `  final ${renderModelType(field.type, options)}${nullableMarker(field.nullable, field.type)} ${field.name};`)
+    .join('\n');
+  const constructorFields = classSchema.fields
+    .map((field) => `    ${field.constructorRequired ? 'required ' : ''}this.${field.name},`)
+    .join('\n');
+  const constructorPrefix = options.useConstConstructors ? 'const ' : '';
+  const toJson = renderToJson(classSchema, schema);
+
+  if (classSchema.fields.length === 0) {
+    return `class ${className} {\n  ${constructorPrefix}${className}();\n\n${toJson}\n}`;
+  }
+
+  return `class ${className} {\n${fields}\n\n  ${constructorPrefix}${className}({\n${constructorFields}\n  });\n\n${toJson}\n}`;
+}
+
 function renderFileHeader(value: string): string {
   const header = value.trim();
   return header ? `${header}\n\n` : '';
@@ -36,8 +68,10 @@ function buildImports(options: GeneratorOptions): string {
     projectImports.push(`import '${options.dataConverterImport}';`);
   }
   projectImports.push(`import '${options.entityImport}';`);
+  projectImports.push(...(options.additionalModelImports ?? []).map((value) => `import '${value}';`));
 
-  return `${[sdkImports.join('\n'), projectImports.join('\n')].filter(Boolean).join('\n\n')}\n\n`;
+  const uniqueProjectImports = [...new Set(projectImports)];
+  return `${[sdkImports.join('\n'), uniqueProjectImports.join('\n')].filter(Boolean).join('\n\n')}\n\n`;
 }
 
 function renderModelClass(
@@ -45,7 +79,8 @@ function renderModelClass(
   schema: ParsedSchema,
   options: GeneratorOptions,
 ): string {
-  const className = `${classSchema.baseName}${options.modelSuffix}`;
+  const classSuffix = classSchema.isRoot ? options.modelSuffix : (options.nestedModelSuffix ?? options.modelSuffix);
+  const className = `${classSchema.baseName}${classSuffix}`;
   const fields = classSchema.fields
     .map((field) => `  final ${renderModelType(field.type, options)}${nullableMarker(field.nullable, field.type)} ${field.name};`)
     .join('\n');
@@ -57,7 +92,7 @@ function renderModelClass(
     ? renderRootFactories(classSchema, schema, options)
     : renderNestedFactory(classSchema, options);
   const toJson = options.generateToJson
-    ? `\n\n${renderToJson(classSchema, schema, options)}`
+    ? `\n\n${renderToJson(classSchema, schema)}`
     : '';
   const toEntity = renderToEntity(classSchema, options);
 
@@ -75,11 +110,12 @@ function renderRootFactories(
 ): string {
   if (options.rootParserMode === 'map') {
     return schema.rootKind === 'array'
-      ? renderListFactory(classSchema, options, 'fromJson')
-      : renderMapFactory(classSchema, options, 'fromJson');
+      ? renderRootListFactory(classSchema, options)
+      : renderRootMapFactory(classSchema, options);
   }
 
-  const className = `${classSchema.baseName}${options.modelSuffix}`;
+  const classSuffix = classSchema.isRoot ? options.modelSuffix : (options.nestedModelSuffix ?? options.modelSuffix);
+  const className = `${classSchema.baseName}${classSuffix}`;
   const decodedType = schema.rootKind === 'array' ? 'List<dynamic>' : 'Map<String, dynamic>';
   const cast = schema.rootKind === 'array' ? ' as List<dynamic>' : '';
   const jsonLine = options.useDataDataWrapper
@@ -91,7 +127,7 @@ function renderRootFactories(
     const helper = schema.rootKind === 'array'
       ? renderListFactory(classSchema, options, helperName)
       : renderMapFactory(classSchema, options, helperName);
-    return `  factory ${className}.fromJson({required String response}) {\n${jsonLine}\n\n    return ${className}.${helperName}(json);\n  }\n\n${helper}`;
+    return `  factory ${className}.fromJson({required String response}) {\n${jsonLine}\n\n    return ${className}.${helperName}(innerData: json);\n  }\n\n${helper}`;
   }
 
   if (classSchema.fields.length === 0) {
@@ -104,6 +140,21 @@ function renderRootFactories(
   return `  factory ${className}.fromJson({required String response}) {\n${jsonLine}\n\n    return ${className}(\n${assignments}\n    );\n  }`;
 }
 
+function renderRootMapFactory(classSchema: ClassSchema, options: GeneratorOptions): string {
+  return renderMapFactory(classSchema, options, 'fromJson');
+}
+
+function renderRootListFactory(classSchema: ClassSchema, options: GeneratorOptions): string {
+  const classSuffix = classSchema.isRoot ? options.modelSuffix : (options.nestedModelSuffix ?? options.modelSuffix);
+  const className = `${classSchema.baseName}${classSuffix}`;
+  if (classSchema.fields.length === 0) {
+    return `  factory ${className}.fromJson({required List<dynamic> innerData}) => ${className}();`;
+  }
+
+  const assignments = renderRootArrayAssignments(classSchema, options, '      ', 'innerData');
+  return `  factory ${className}.fromJson({required List<dynamic> innerData}) => ${className}(\n${assignments}\n    );`;
+}
+
 function renderNestedFactory(classSchema: ClassSchema, options: GeneratorOptions): string {
   return renderMapFactory(classSchema, options, 'fromJson');
 }
@@ -113,13 +164,30 @@ function renderMapFactory(
   options: GeneratorOptions,
   factoryName: string,
 ): string {
-  const className = `${classSchema.baseName}${options.modelSuffix}`;
+  const classSuffix = classSchema.isRoot ? options.modelSuffix : (options.nestedModelSuffix ?? options.modelSuffix);
+  const className = `${classSchema.baseName}${classSuffix}`;
+  const signature = `  factory ${className}.${factoryName}({required Map<String, dynamic> innerData})`;
+
   if (classSchema.fields.length === 0) {
-    return `  factory ${className}.${factoryName}(Map<String, dynamic> json) => ${className}();`;
+    return `${signature} => ${className}();`;
   }
 
-  const assignments = renderAssignments(classSchema, options, '        ');
-  return `  factory ${className}.${factoryName}(Map<String, dynamic> json) => ${className}(\n${assignments}\n      );`;
+  const objectDataVariables = createObjectDataVariables(classSchema.fields);
+  const declarations = renderObjectDataDeclarations(
+    classSchema.fields,
+    objectDataVariables,
+    '    ',
+  );
+  const assignments = renderAssignments(
+    classSchema,
+    options,
+    '      ',
+    'innerData',
+    objectDataVariables,
+  );
+  const declarationBlock = declarations ? `${declarations}\n\n` : '';
+
+  return `${signature} {\n${declarationBlock}    return ${className}(\n${assignments}\n    );\n  }`;
 }
 
 function renderListFactory(
@@ -127,22 +195,75 @@ function renderListFactory(
   options: GeneratorOptions,
   factoryName: string,
 ): string {
-  const className = `${classSchema.baseName}${options.modelSuffix}`;
+  const classSuffix = classSchema.isRoot ? options.modelSuffix : (options.nestedModelSuffix ?? options.modelSuffix);
+  const className = `${classSchema.baseName}${classSuffix}`;
+  const signature = `  factory ${className}.${factoryName}({required List<dynamic> innerData})`;
   if (classSchema.fields.length === 0) {
-    return `  factory ${className}.${factoryName}(List<dynamic> json) => ${className}();`;
+    return `${signature} => ${className}();`;
   }
 
-  const assignments = renderRootArrayAssignments(classSchema, options, '        ');
-  return `  factory ${className}.${factoryName}(List<dynamic> json) => ${className}(\n${assignments}\n      );`;
+  const assignments = renderRootArrayAssignments(classSchema, options, '      ', 'innerData');
+  return `${signature} => ${className}(\n${assignments}\n    );`;
 }
 
 function renderAssignments(
   classSchema: ClassSchema,
   options: GeneratorOptions,
   indentation: string,
+  sourceName = 'json',
+  objectDataVariables: Map<string, string> = new Map(),
 ): string {
   return classSchema.fields
-    .map((field) => `${indentation}${field.name}: ${fromJsonExpression(field, options)},`)
+    .map((field) => `${indentation}${field.name}: ${fromJsonExpression(
+      field,
+      options,
+      sourceName,
+      objectDataVariables.get(field.jsonKey),
+    )},`)
+    .join('\n');
+}
+
+function createObjectDataVariables(fields: FieldSchema[]): Map<string, string> {
+  const variables = new Map<string, string>();
+  const usedNames = new Set<string>(['innerData']);
+
+  for (const field of fields) {
+    if (field.type.kind !== 'object') {
+      continue;
+    }
+
+    const baseName = `${field.name}Data`;
+    let variableName = baseName;
+    let counter = 2;
+    while (usedNames.has(variableName)) {
+      variableName = `${baseName}${counter}`;
+      counter += 1;
+    }
+
+    usedNames.add(variableName);
+    variables.set(field.jsonKey, variableName);
+  }
+
+  return variables;
+}
+
+function renderObjectDataDeclarations(
+  fields: FieldSchema[],
+  variables: Map<string, string>,
+  indentation: string,
+): string {
+  return fields
+    .filter((field) => field.type.kind === 'object')
+    .map((field) => {
+      const variableName = variables.get(field.jsonKey);
+      if (!variableName) {
+        return '';
+      }
+      const mapType = `Map<String, dynamic>${field.nullable ? '?' : ''}`;
+      const access = `innerData['${escapeSingleQuotes(field.jsonKey)}']`;
+      return `${indentation}final ${mapType} ${variableName} = ${access} as ${mapType};`;
+    })
+    .filter(Boolean)
     .join('\n');
 }
 
@@ -150,14 +271,28 @@ function renderRootArrayAssignments(
   classSchema: ClassSchema,
   options: GeneratorOptions,
   indentation: string,
+  sourceName = 'json',
 ): string {
   return classSchema.fields
-    .map((field) => `${indentation}${field.name}: ${fromJsonTypeExpression(field.type, 'json', field.nullable, options)},`)
+    .map((field) => `${indentation}${field.name}: ${fromJsonTypeExpression(field.type, sourceName, field.nullable, options)},`)
     .join('\n');
 }
 
-function fromJsonExpression(field: FieldSchema, options: GeneratorOptions): string {
-  const access = `json['${escapeSingleQuotes(field.jsonKey)}']`;
+function fromJsonExpression(
+  field: FieldSchema,
+  options: GeneratorOptions,
+  sourceName = 'json',
+  objectDataVariable?: string,
+): string {
+  const access = `${sourceName}['${escapeSingleQuotes(field.jsonKey)}']`;
+
+  if (field.type.kind === 'object' && objectDataVariable) {
+    const parser = `${field.type.classBaseName}${options.nestedModelSuffix ?? options.modelSuffix}.fromJson(innerData: ${objectDataVariable})`;
+    return field.nullable
+      ? `${objectDataVariable} == null ? null : ${parser}`
+      : parser;
+  }
+
   return fromJsonTypeExpression(field.type, access, field.nullable, options);
 }
 
@@ -172,7 +307,7 @@ function fromJsonTypeExpression(
       return primitiveFieldExpression(type.name, access, nullable);
     case 'object': {
       const mapValue = `${access} as Map<String, dynamic>`;
-      const parser = `${type.classBaseName}${options.modelSuffix}.fromJson(${mapValue})`;
+      const parser = `${type.classBaseName}${options.nestedModelSuffix ?? options.modelSuffix}.fromJson(innerData: ${mapValue})`;
       return nullable ? `${access} != null ? ${parser} : null` : parser;
     }
     case 'list': {
@@ -183,6 +318,11 @@ function fromJsonTypeExpression(
         options,
       );
       const mapped = `(${access} as List<dynamic>).map((item) => ${itemExpression}).toList()`;
+      return nullable ? `${access} != null ? ${mapped} : null` : mapped;
+    }
+    case 'map': {
+      const valueExpression = mapValueExpression(type.valueType, type.valueNullable, 'value', options);
+      const mapped = `(${access} as Map<String, dynamic>).map((key, value) => MapEntry(key, ${valueExpression}))`;
       return nullable ? `${access} != null ? ${mapped} : null` : mapped;
     }
   }
@@ -225,7 +365,7 @@ function listItemExpression(
     case 'primitive':
       return primitiveListItemExpression(type.name, variable, nullable);
     case 'object': {
-      const parser = `${type.classBaseName}${options.modelSuffix}.fromJson(${variable} as Map<String, dynamic>)`;
+      const parser = `${type.classBaseName}${options.nestedModelSuffix ?? options.modelSuffix}.fromJson(innerData: ${variable} as Map<String, dynamic>)`;
       return nullable ? `${variable} != null ? ${parser} : null` : parser;
     }
     case 'list': {
@@ -236,6 +376,34 @@ function listItemExpression(
         options,
       );
       const mapped = `(${variable} as List<dynamic>).map((item) => ${nestedItem}).toList()`;
+      return nullable ? `${variable} != null ? ${mapped} : null` : mapped;
+    }
+    case 'map': {
+      const valueExpression = mapValueExpression(type.valueType, type.valueNullable, 'value', options);
+      const mapped = `(${variable} as Map<String, dynamic>).map((key, value) => MapEntry(key, ${valueExpression}))`;
+      return nullable ? `${variable} != null ? ${mapped} : null` : mapped;
+    }
+  }
+}
+
+function mapValueExpression(
+  type: DartType,
+  nullable: boolean,
+  variable: string,
+  options: GeneratorOptions,
+): string {
+  switch (type.kind) {
+    case 'primitive':
+      return primitiveListItemExpression(type.name, variable, nullable);
+    case 'object': {
+      const parser = `${type.classBaseName}${options.nestedModelSuffix ?? options.modelSuffix}.fromJson(innerData: ${variable} as Map<String, dynamic>)`;
+      return nullable ? `${variable} != null ? ${parser} : null` : parser;
+    }
+    case 'list':
+      return listItemExpression(type.itemType, type.itemNullable, variable, options);
+    case 'map': {
+      const nestedValue = mapValueExpression(type.valueType, type.valueNullable, 'nestedValue', options);
+      const mapped = `(${variable} as Map<String, dynamic>).map((nestedKey, nestedValue) => MapEntry(nestedKey, ${nestedValue}))`;
       return nullable ? `${variable} != null ? ${mapped} : null` : mapped;
     }
   }
@@ -271,7 +439,6 @@ function primitiveListItemExpression(
 function renderToJson(
   classSchema: ClassSchema,
   schema: ParsedSchema,
-  options: GeneratorOptions,
 ): string {
   if (classSchema.isRoot && schema.rootKind === 'array') {
     const rootField = classSchema.fields[0];
@@ -302,8 +469,15 @@ function toJsonExpression(type: DartType, fieldName: string, nullable: boolean):
       return nullable ? `${fieldName}?.toJson()` : `${fieldName}.toJson()`;
     case 'list': {
       const item = listToJsonItem(type.itemType, type.itemNullable, 'item');
-      const mapped = `${fieldName}.map((item) => ${item}).toList()`;
-      return nullable ? `${fieldName}?.map((item) => ${item}).toList()` : mapped;
+      return nullable
+        ? `${fieldName}?.map((item) => ${item}).toList()`
+        : `${fieldName}.map((item) => ${item}).toList()`;
+    }
+    case 'map': {
+      const value = mapToJsonValue(type.valueType, type.valueNullable, 'value');
+      return nullable
+        ? `${fieldName}?.map((key, value) => MapEntry(key, ${value}))`
+        : `${fieldName}.map((key, value) => MapEntry(key, ${value}))`;
     }
   }
 }
@@ -319,8 +493,38 @@ function listToJsonItem(type: DartType, nullable: boolean, variable: string): st
       return nullable ? `${variable}?.toJson()` : `${variable}.toJson()`;
     case 'list': {
       const nestedItem = listToJsonItem(type.itemType, type.itemNullable, 'nestedItem');
-      const mapped = `${variable}.map((nestedItem) => ${nestedItem}).toList()`;
-      return nullable ? `${variable}?.map((nestedItem) => ${nestedItem}).toList()` : mapped;
+      return nullable
+        ? `${variable}?.map((nestedItem) => ${nestedItem}).toList()`
+        : `${variable}.map((nestedItem) => ${nestedItem}).toList()`;
+    }
+    case 'map': {
+      const nestedValue = mapToJsonValue(type.valueType, type.valueNullable, 'nestedValue');
+      return nullable
+        ? `${variable}?.map((nestedKey, nestedValue) => MapEntry(nestedKey, ${nestedValue}))`
+        : `${variable}.map((nestedKey, nestedValue) => MapEntry(nestedKey, ${nestedValue}))`;
+    }
+  }
+}
+
+function mapToJsonValue(type: DartType, nullable: boolean, variable: string): string {
+  switch (type.kind) {
+    case 'primitive':
+      return type.name === 'DateTime'
+        ? (nullable ? `${variable}?.toIso8601String()` : `${variable}.toIso8601String()`)
+        : variable;
+    case 'object':
+      return nullable ? `${variable}?.toJson()` : `${variable}.toJson()`;
+    case 'list': {
+      const item = listToJsonItem(type.itemType, type.itemNullable, 'item');
+      return nullable
+        ? `${variable}?.map((item) => ${item}).toList()`
+        : `${variable}.map((item) => ${item}).toList()`;
+    }
+    case 'map': {
+      const nested = mapToJsonValue(type.valueType, type.valueNullable, 'nestedValue');
+      return nullable
+        ? `${variable}?.map((nestedKey, nestedValue) => MapEntry(nestedKey, ${nested}))`
+        : `${variable}.map((nestedKey, nestedValue) => MapEntry(nestedKey, ${nested}))`;
     }
   }
 }
@@ -344,12 +548,18 @@ function toEntityExpression(type: DartType, fieldName: string, nullable: boolean
     case 'object':
       return nullable ? `${fieldName}?.toEntity()` : `${fieldName}.toEntity()`;
     case 'list': {
-      if (!containsObject(type.itemType)) {
-        return fieldName;
-      }
+      if (!containsObject(type.itemType)) return fieldName;
       const item = listToEntityItem(type.itemType, type.itemNullable, 'item');
-      const mapped = `${fieldName}.map((item) => ${item}).toList()`;
-      return nullable ? `${fieldName}?.map((item) => ${item}).toList()` : mapped;
+      return nullable
+        ? `${fieldName}?.map((item) => ${item}).toList()`
+        : `${fieldName}.map((item) => ${item}).toList()`;
+    }
+    case 'map': {
+      if (!containsObject(type.valueType)) return fieldName;
+      const value = mapToEntityValue(type.valueType, type.valueNullable, 'value');
+      return nullable
+        ? `${fieldName}?.map((key, value) => MapEntry(key, ${value}))`
+        : `${fieldName}.map((key, value) => MapEntry(key, ${value}))`;
     }
   }
 }
@@ -362,14 +572,42 @@ function listToEntityItem(type: DartType, nullable: boolean, variable: string): 
       return nullable ? `${variable}?.toEntity()` : `${variable}.toEntity()`;
     case 'list': {
       const nestedItem = listToEntityItem(type.itemType, type.itemNullable, 'nestedItem');
-      const mapped = `${variable}.map((nestedItem) => ${nestedItem}).toList()`;
-      return nullable ? `${variable}?.map((nestedItem) => ${nestedItem}).toList()` : mapped;
+      return nullable
+        ? `${variable}?.map((nestedItem) => ${nestedItem}).toList()`
+        : `${variable}.map((nestedItem) => ${nestedItem}).toList()`;
+    }
+    case 'map': {
+      if (!containsObject(type.valueType)) return variable;
+      const nestedValue = mapToEntityValue(type.valueType, type.valueNullable, 'nestedValue');
+      return nullable
+        ? `${variable}?.map((nestedKey, nestedValue) => MapEntry(nestedKey, ${nestedValue}))`
+        : `${variable}.map((nestedKey, nestedValue) => MapEntry(nestedKey, ${nestedValue}))`;
+    }
+  }
+}
+
+function mapToEntityValue(type: DartType, nullable: boolean, variable: string): string {
+  switch (type.kind) {
+    case 'primitive': return variable;
+    case 'object': return nullable ? `${variable}?.toEntity()` : `${variable}.toEntity()`;
+    case 'list': {
+      const item = listToEntityItem(type.itemType, type.itemNullable, 'item');
+      return nullable
+        ? `${variable}?.map((item) => ${item}).toList()`
+        : `${variable}.map((item) => ${item}).toList()`;
+    }
+    case 'map': {
+      if (!containsObject(type.valueType)) return variable;
+      const nested = mapToEntityValue(type.valueType, type.valueNullable, 'nestedValue');
+      return `${variable}${nullable ? '?' : ''}.map((nestedKey, nestedValue) => MapEntry(nestedKey, ${nested}))`;
     }
   }
 }
 
 function containsObject(type: DartType): boolean {
-  return type.kind === 'object' || (type.kind === 'list' && containsObject(type.itemType));
+  return type.kind === 'object'
+    || (type.kind === 'list' && containsObject(type.itemType))
+    || (type.kind === 'map' && containsObject(type.valueType));
 }
 
 function renderModelType(type: DartType, options: GeneratorOptions): string {
@@ -377,11 +615,16 @@ function renderModelType(type: DartType, options: GeneratorOptions): string {
     case 'primitive':
       return type.name;
     case 'object':
-      return `${type.classBaseName}${options.modelSuffix}`;
+      return `${type.classBaseName}${options.nestedModelSuffix ?? options.modelSuffix}`;
     case 'list': {
       const itemType = renderModelType(type.itemType, options);
       const itemNullable = nullableMarker(type.itemNullable, type.itemType);
       return `List<${itemType}${itemNullable}>`;
+    }
+    case 'map': {
+      const valueType = renderModelType(type.valueType, options);
+      const valueNullable = nullableMarker(type.valueNullable, type.valueType);
+      return `Map<String, ${valueType}${valueNullable}>`;
     }
   }
 }

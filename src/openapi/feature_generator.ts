@@ -1,0 +1,1344 @@
+import { renderEntityFile } from '../templates/entity_template';
+import { renderModelFile, renderRequestParamFile } from '../templates/model_template';
+import { GeneratorOptions, ParsedSchema, PrimitiveDartType } from '../generator/types';
+import { toCamelCase, toPascalCase, toSnakeCase } from '../generator/naming';
+import { OpenApiDocument, OpenApiOperationSummary } from './openapi';
+import { parseOpenApiResponseSchema, resolveLocalReference, resolveOpenApiSchema } from './openapi_schema_parser';
+
+type JsonRecord = Record<string, unknown>;
+
+export interface FeatureGeneratorOptions {
+  featureName: string;
+  modelSuffix?: string;
+  entitySuffix?: string;
+  useCaseBaseImport?: string;
+}
+
+export interface GeneratedFeatureFile {
+  relativePath: string;
+  content: string;
+  strategy: 'managed' | 'classMembers' | 'methodBody';
+  className?: string;
+  methodName?: string;
+  imports?: string[];
+  members?: string[];
+  statements?: string[];
+}
+
+export interface FeatureGenerationPlan {
+  featureName: string;
+  files: GeneratedFeatureFile[];
+  operationCount: number;
+  warnings: string[];
+}
+
+interface OperationInput {
+  name: string;
+  dartName: string;
+  path: string;
+  httpMethod: string;
+  parameters: OperationParameter[];
+  requestBody?: OperationParameter;
+  requestKey: string;
+  paramsBaseName: string;
+  needToken?: boolean;
+  response: OperationResponse;
+  useParamsClass: boolean;
+}
+
+interface OperationParameter {
+  name: string;
+  dartName: string;
+  location: string;
+  dartType: string;
+  required: boolean;
+  defaultValue?: string;
+  schema?: unknown;
+  providerDartType?: string;
+  bodyModelClassName?: string;
+  bodyModelPath?: string;
+  bodyModelSchema?: ParsedSchema;
+  contentType?: string;
+  style?: string;
+  explode?: boolean;
+}
+
+interface OperationResponse {
+  kind: 'void' | 'primitive' | 'model' | 'map';
+  primitiveType?: PrimitiveDartType;
+  mapValueType?: string;
+  mapValueNullable?: boolean;
+  dataEnvelopeOptional?: boolean;
+  innerDataGetter?: string;
+  nullable?: boolean;
+  modelBaseName?: string;
+  entityClassName?: string;
+  modelClassName?: string;
+  parsedSchema?: ParsedSchema;
+}
+
+/** Generate a complete, API-driven Feature plan. Existing files are handled by the safe writer. */
+export function generateOpenApiFeature(
+  document: OpenApiDocument,
+  selectedOperations: OpenApiOperationSummary[],
+  options: FeatureGeneratorOptions,
+): FeatureGenerationPlan {
+  if (selectedOperations.length === 0) throw new Error('Select at least one API endpoint to generate a Feature.');
+
+  const featureName = toSnakeCase(options.featureName);
+  const featureClassName = toPascalCase(featureName);
+  const modelSuffix = options.modelSuffix ?? 'Model';
+  const entitySuffix = options.entitySuffix ?? 'Entity';
+  const useCaseBaseImport = options.useCaseBaseImport ?? '../../../../core/resources/data_state.dart';
+  const warnings: string[] = [];
+  const modelNameRegistry = new Map<string, string>();
+  const operations = selectedOperations.map((summary) => buildOperation(
+    document,
+    summary,
+    featureName,
+    modelSuffix,
+    entitySuffix,
+    warnings,
+    modelNameRegistry,
+  ));
+  assertUniqueOperations(operations, featureName);
+
+  const providerMembers = operations.map((operation) => renderProviderMethod(operation));
+  const repositoryMembers = operations.map((operation) => renderRepositoryMethod(operation));
+  const repositoryImplMembers = operations.map((operation) => renderRepositoryImplMethod(operation, featureName));
+  const useCaseFiles: GeneratedFeatureFile[] = [];
+  const paramFiles: GeneratedFeatureFile[] = [];
+  const modelFiles = new Map<string, GeneratedFeatureFile>();
+  const entityFiles = new Map<string, GeneratedFeatureFile>();
+  const bindingRegistrations: string[] = [];
+  const bindingImports: string[] = ["import 'package:get/get.dart';"];
+
+  for (const operation of operations) {
+    if (operation.response.kind === 'model' && operation.response.parsedSchema && operation.response.modelBaseName) {
+      const modelBase = operation.response.modelBaseName;
+      const modelPath = `data/model/${toSnakeCase(modelBase)}_model.dart`;
+      const entityPath = `domain/entities/${toSnakeCase(modelBase)}_entity.dart`;
+      const generatorOptions: GeneratorOptions = {
+        modelSuffix,
+        nestedModelSuffix: '',
+        entitySuffix,
+        rootParserMode: 'map',
+        useDataDataWrapper: false,
+        dataWrapperFunction: 'dataData',
+        entityImport: relativeImport(modelPath, entityPath),
+        useConstConstructors: true,
+        generateMapFactory: false,
+        generateToJson: false,
+        fileHeader: '',
+      };
+      const modelContent = renderModelFile(operation.response.parsedSchema, generatorOptions);
+      const entityContent = renderEntityFile(operation.response.parsedSchema, generatorOptions);
+      if (!modelFiles.has(modelPath)) {
+        modelFiles.set(modelPath, { relativePath: modelPath, content: modelContent, strategy: 'managed' });
+      } else if (modelFiles.get(modelPath)?.content !== modelContent) {
+        warnings.push(`API responses generated conflicting Model definitions for "${modelBase}"; the first selected definition was kept.`);
+      }
+      if (!entityFiles.has(entityPath)) {
+        entityFiles.set(entityPath, { relativePath: entityPath, content: entityContent, strategy: 'managed' });
+      } else if (entityFiles.get(entityPath)?.content !== entityContent) {
+        warnings.push(`API responses generated conflicting Entity definitions for "${modelBase}"; the first selected definition was kept.`);
+      }
+    }
+
+    if (operation.requestBody?.bodyModelSchema && operation.requestBody.bodyModelClassName && operation.requestBody.bodyModelPath) {
+      const requestOptions: GeneratorOptions = {
+        modelSuffix: '',
+        nestedModelSuffix: '',
+        entitySuffix: '',
+        rootParserMode: 'map',
+        useDataDataWrapper: false,
+        dataWrapperFunction: 'dataData',
+        entityImport: '',
+        useConstConstructors: true,
+        generateMapFactory: false,
+        generateToJson: true,
+        fileHeader: '',
+      };
+      paramFiles.push({
+        relativePath: operation.requestBody.bodyModelPath,
+        content: renderRequestParamFile(operation.requestBody.bodyModelSchema, requestOptions),
+        strategy: 'managed',
+      });
+    }
+
+    if (operation.useParamsClass) {
+      const paramsClassName = `${operationParamsBaseName(operation)}Params`;
+      const paramsPath = `param/${toSnakeCase(operationParamsBaseName(operation))}_param.dart`;
+      paramFiles.push({
+        relativePath: paramsPath,
+        content: renderParamsClass(paramsClassName, operation.parameters, operation.requestBody),
+        strategy: 'managed',
+      });
+    }
+
+    const useCase = renderUseCase(operation, featureClassName, useCaseBaseImport);
+    useCaseFiles.push({
+      relativePath: `domain/usecases/${toSnakeCase(operation.name)}_usecase.dart`,
+      content: useCase.content,
+      strategy: 'managed',
+    });
+    bindingImports.push(...useCase.imports);
+    bindingRegistrations.push(useCase.registration);
+  }
+
+  const providerImports = [
+    "import '../../../../app/api_network/api_client.dart';",
+    "import '../../../../app/api_network/cancelable_api_requester.dart';",
+    "import '../../../../app/api_network/classes/cresponse.dart';",
+  ];
+  const entityImports = unique(operations.flatMap((operation) => operation.response.kind === 'model'
+    ? [`import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `domain/entities/${toSnakeCase(operation.response.modelBaseName ?? '')}_entity.dart`)}';`]
+    : [])).sort();
+  const modelImports = unique(operations.filter((operation) => operation.response.kind === 'model')
+    .map((operation) => `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `data/model/${toSnakeCase(operation.response.modelBaseName ?? '')}_model.dart`)}';`)).sort();
+  const paramsImports = unique(operations.filter((operation) => operation.useParamsClass)
+    .map((operation) => `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `param/${toSnakeCase(operationParamsBaseName(operation))}_param.dart`)}';`)).sort();
+  const requestBodyImports = unique(operations.filter((operation) => !operation.useParamsClass && operation.requestBody?.bodyModelPath)
+    .map((operation) => `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', operation.requestBody!.bodyModelPath!)}';`)).sort();
+  const repositoryImports = unique([
+    "import '../../../../app/api_network/api_exception.dart';",
+    "import '../../../../app/api_network/classes/cresponse.dart';",
+    ...entityImports,
+    `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `domain/repositories/${featureName}_repository.dart`)}';`,
+    ...paramsImports,
+    ...requestBodyImports,
+    `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `data/datasources/${featureName}_api_provider.dart`)}';`,
+    ...modelImports,
+  ]);
+  const repositoryInterfaceImports = unique([
+    ...operations.filter((operation) => operation.useParamsClass)
+      .map((operation) => `import '${relativeImport(`domain/repositories/${featureName}_repository.dart`, `param/${toSnakeCase(operationParamsBaseName(operation))}_param.dart`)}';`),
+    ...operations.filter((operation) => !operation.useParamsClass && operation.requestBody?.bodyModelPath)
+      .map((operation) => `import '${relativeImport(`domain/repositories/${featureName}_repository.dart`, operation.requestBody!.bodyModelPath!)}';`),
+    ...operations.filter((operation) => operation.response.kind === 'model')
+      .map((operation) => `import '${relativeImport(`domain/repositories/${featureName}_repository.dart`, `domain/entities/${toSnakeCase(operation.response.modelBaseName ?? '')}_entity.dart`)}';`),
+  ]).sort();
+
+  const repositoryImplMethods = repositoryImplMembers;
+  const repositoryMembersWithCancel = [...repositoryMembers, renderCancelRepositoryMethod()];
+  const providerMembersWithCancel = [...providerMembers, renderCancelProviderMethod(featureClassName)];
+  const repositoryImplMembersWithCancel = [...repositoryImplMethods, renderCancelRepositoryImplMethod()];
+
+  const bindingFile = renderBinding(featureClassName, featureName, operations, bindingImports, bindingRegistrations);
+  const bindingUseCaseImports = bindingFile.imports;
+  const bindingUseCaseStatements = bindingFile.statements;
+
+  const files: GeneratedFeatureFile[] = [
+    {
+      relativePath: `data/datasources/${featureName}_api_provider.dart`,
+      content: renderProviderFile(featureClassName, providerImports, providerMembersWithCancel),
+      strategy: 'classMembers',
+      className: `${featureClassName}ApiProvider`,
+      imports: providerImports,
+      members: providerMembersWithCancel,
+    },
+    {
+      relativePath: `domain/repositories/${featureName}_repository.dart`,
+      content: renderRepositoryFile(featureClassName, repositoryInterfaceImports, repositoryMembersWithCancel),
+      strategy: 'classMembers',
+      className: `${featureClassName}Repository`,
+      imports: repositoryInterfaceImports,
+      members: repositoryMembersWithCancel,
+    },
+    {
+      relativePath: `data/repositories_impl/${featureName}_repository_impl.dart`,
+      content: renderRepositoryImplFile(featureClassName, featureName, repositoryImports, repositoryImplMembersWithCancel),
+      strategy: 'classMembers',
+      className: `${featureClassName}RepositoryImpl`,
+      imports: repositoryImports,
+      members: repositoryImplMembersWithCancel,
+    },
+    {
+      relativePath: `bindings/${featureName}_binding.dart`,
+      content: bindingFile.content,
+      strategy: 'methodBody',
+      className: `${featureClassName}Binding`,
+      methodName: 'dependencies',
+      imports: bindingUseCaseImports,
+      statements: bindingUseCaseStatements,
+    },
+    ...[...modelFiles.values(), ...entityFiles.values(), ...paramFiles, ...useCaseFiles],
+    {
+      relativePath: `domain/usecases/cancel_${featureName}_requests_usecase.dart`,
+      content: renderCancelUseCase(featureClassName),
+      strategy: 'managed',
+    },
+    {
+      relativePath: `presentation/controllers/${featureName}_controller.dart`,
+      content: renderController(featureClassName, operations),
+      strategy: 'managed',
+    },
+    {
+      relativePath: `presentation/views/${featureName}_view.dart`,
+      content: renderView(featureClassName),
+      strategy: 'managed',
+    },
+  ];
+
+  return { featureName, files, operationCount: operations.length, warnings };
+}
+
+function assertUniqueOperations(operations: OperationInput[], featureName: string): void {
+  const names = new Map<string, OperationInput>();
+  const paramsNames = new Map<string, OperationInput>();
+  const requestKeys = new Map<string, OperationInput>();
+  for (const operation of operations) {
+    if (operation.name === 'cancelPendingRequests') {
+      throw new Error('The operationId "cancelPendingRequests" is reserved by the API Provider and Repository cancellation method. Rename this operationId in Swagger.');
+    }
+    const reservedCancelUseCase = `Cancel${toPascalCase(featureName)}RequestsUseCase`;
+    if (`${toPascalCase(operation.name)}UseCase` === reservedCancelUseCase) {
+      throw new Error(`The operation "${operation.name}" collides with the generated ${reservedCancelUseCase}. Rename its operationId in Swagger.`);
+    }
+    const existing = names.get(operation.name);
+    if (existing) {
+      throw new Error(`The selected APIs generate the same Dart method name "${operation.name}" (${existing.httpMethod.toUpperCase()} ${existing.path} and ${operation.httpMethod.toUpperCase()} ${operation.path}). Give the operations unique operationId values in Swagger before generating.`);
+    }
+    names.set(operation.name, operation);
+    const requestKeyOwner = requestKeys.get(operation.requestKey);
+    if (requestKeyOwner) {
+      throw new Error(`The selected APIs generate the same CancelableApiRequester key "${operation.requestKey}". Use unique operationId values to avoid request cancellation collisions.`);
+    }
+    requestKeys.set(operation.requestKey, operation);
+    if (operation.useParamsClass) {
+      const paramsName = operationParamsBaseName(operation);
+      const previous = paramsNames.get(paramsName);
+      if (previous) {
+        throw new Error(`The selected APIs generate the same Params class "${paramsName}Params". Rename their operationId values so each operation has a unique Params class.`);
+      }
+      paramsNames.set(paramsName, operation);
+    }
+  }
+}
+
+function normalizeParameterNames(parameters: OperationParameter[]): OperationParameter[] {
+  const counts = new Map<string, number>();
+  for (const parameter of parameters) counts.set(parameter.dartName, (counts.get(parameter.dartName) ?? 0) + 1);
+  const used = new Set<string>();
+  return parameters.map((parameter) => {
+    let name = parameter.dartName;
+    if ((counts.get(name) ?? 0) > 1 && parameter.location !== 'body') {
+      name = `${toCamelCase(parameter.location)}${toPascalCase(parameter.dartName)}`;
+    }
+    if (used.has(name)) {
+      let suffix = 2;
+      while (used.has(`${name}${suffix}`)) suffix += 1;
+      name = `${name}${suffix}`;
+    }
+    used.add(name);
+    return { ...parameter, dartName: name };
+  });
+}
+
+function buildOperation(
+  document: OpenApiDocument,
+  summary: OpenApiOperationSummary,
+  featureName: string,
+  modelSuffix: string,
+  entitySuffix: string,
+  warnings: string[],
+  modelNameRegistry: Map<string, string>,
+): OperationInput {
+  const paths = isRecord(document.paths) ? document.paths : {};
+  const pathItem = isRecord(paths[summary.path]) ? paths[summary.path] as JsonRecord : {};
+  const operation = isRecord(pathItem[summary.method.toLowerCase()])
+    ? pathItem[summary.method.toLowerCase()] as JsonRecord
+    : {};
+  const httpMethod = summary.method.toLowerCase();
+  if (!['get', 'post', 'put', 'patch', 'delete'].includes(httpMethod)) {
+    throw new Error(`HTTP method ${summary.method} is not supported by the current API Provider template. Select GET, POST, PUT, PATCH, or DELETE endpoints.`);
+  }
+
+  const name = toCamelCase(summary.operationId || `${summary.method}_${summary.path.replace(/[{}]/g, '')}`);
+  const resolvedParameters = [
+    ...asRecordArray(pathItem.parameters),
+    ...asRecordArray(operation.parameters),
+  ].map((raw) => {
+    const parameter = resolveParameter(document, raw);
+    if (!parameter && typeof raw.$ref === 'string') {
+      warnings.push(`${summary.method} ${summary.path}: parameter reference "${raw.$ref}" could not be resolved; it was omitted.`);
+    }
+    return parameter;
+  }).filter((item): item is OperationParameter => Boolean(item));
+
+  for (const parameter of resolvedParameters) {
+    if (!['path', 'query', 'header', 'body'].includes(parameter.location)) {
+      warnings.push(`${summary.method} ${summary.path}: parameter "${parameter.name}" in "${parameter.location}" is not generated and was omitted.`);
+    }
+    if (['path', 'header'].includes(parameter.location)
+      && isRecord(parameter.schema)
+      && ['array', 'object'].includes(schemaType(parameter.schema) ?? '')) {
+      warnings.push(`${summary.method} ${summary.path}: complex ${parameter.location} parameter "${parameter.name}" uses simple serialization; verify its OpenAPI style/explode rules.`);
+    }
+    if (parameter.location === 'query' && isRecord(parameter.schema) && schemaType(parameter.schema) === 'object'
+      && !(parameter.style === 'deepObject' || (parameter.style === 'form' && (parameter.explode === true || parameter.explode === false)))) {
+      warnings.push(`${summary.method} ${summary.path}: query object parameter "${parameter.name}" uses unsupported style "${parameter.style}"; generated serialization may need manual adjustment.`);
+    }
+    if (parameter.location === 'query' && isRecord(parameter.schema) && schemaType(parameter.schema) === 'array'
+      && !['form', 'spaceDelimited', 'pipeDelimited'].includes(parameter.style ?? 'form')) {
+      warnings.push(`${summary.method} ${summary.path}: query array parameter "${parameter.name}" uses unsupported style "${parameter.style}"; generated serialization may need manual adjustment.`);
+    }
+    if (parameter.location === 'query' && isRecord(parameter.schema) && schemaType(parameter.schema) === 'array'
+      && isRecord(parameter.schema.items) && schemaType(parameter.schema.items) === 'object') {
+      warnings.push(`${summary.method} ${summary.path}: query array parameter "${parameter.name}" contains objects; verify item serialization.`);
+    }
+    if (isRecord(parameter.schema) && (Array.isArray(parameter.schema.oneOf) || Array.isArray(parameter.schema.anyOf))) {
+      warnings.push(`${summary.method} ${summary.path}: parameter "${parameter.name}" uses oneOf/anyOf and is exposed as dynamic.`);
+    }
+    collectSchemaWarnings(document, parameter.schema, `${summary.method} ${summary.path} parameter "${parameter.name}"`, warnings);
+  }
+
+  const requestBody = extractRequestBody(document, operation, resolvedParameters, name, warnings, summary);
+  const queryPathHeaderParameters = dedupeParameters(resolvedParameters);
+  const allInputs = normalizeParameterNames([
+    ...queryPathHeaderParameters,
+    ...(requestBody ? [requestBody] : []),
+  ]);
+  const normalizedRequestBody = allInputs.find((parameter) => parameter.location === 'body');
+  const pathParameters = allInputs.filter((parameter) => parameter.location === 'path');
+  const declaredPathNames = new Set(pathParameters.map((parameter) => parameter.name));
+  const pathPlaceholders = [...summary.path.matchAll(/\{([^}]+)\}/g)].map((match) => match[1]!);
+  const missingPathParameters = pathPlaceholders.filter((name) => !declaredPathNames.has(name));
+  if (missingPathParameters.length > 0) {
+    throw new Error(`${summary.method} ${summary.path} declares path placeholder(s) without matching parameters: ${missingPathParameters.join(', ')}.`);
+  }
+
+  if (normalizedRequestBody?.schema) {
+    collectSchemaWarnings(document, normalizedRequestBody.schema, `${summary.method} ${summary.path} request body`, warnings);
+  }
+  const responseSchema = extractResponseSchema(document, operation, warnings, summary);
+  if (responseSchema) {
+    collectSchemaWarnings(document, responseSchema, `${summary.method} ${summary.path} response`, warnings);
+  }
+  const response = buildResponse(
+    document,
+    responseSchema,
+    name,
+    featureName,
+    modelSuffix,
+    entitySuffix,
+    warnings,
+    summary,
+    modelNameRegistry,
+  );
+
+  const hasOperationSecurity = Array.isArray(operation.security);
+  const hasGlobalSecurity = Array.isArray(document.security);
+  const operationSecurity = hasOperationSecurity
+    ? operation.security as unknown[]
+    : hasGlobalSecurity
+      ? document.security as unknown[]
+      : undefined;
+  if (operationSecurity && operationSecurity.length > 0) {
+    warnings.push(`${summary.method} ${summary.path}: the OpenAPI security requirement is not mapped to an authentication scheme; the API client's default authentication behaviour will be used.`);
+  }
+
+  const paramsBaseName = buildParamsBaseName(featureName, name);
+  return {
+    name,
+    dartName: name,
+    path: summary.path,
+    httpMethod,
+    requestKey: buildRequestKey(featureName, name),
+    paramsBaseName,
+    ...(operationSecurity && operationSecurity.length === 0 ? { needToken: false } : {}),
+    parameters: allInputs,
+    ...(normalizedRequestBody ? { requestBody: normalizedRequestBody } : {}),
+    response,
+    useParamsClass: allInputs.length > 1 || allInputs.some((parameter) => !parameter.required),
+  };
+}
+
+function resolveParameter(document: OpenApiDocument, raw: JsonRecord): OperationParameter | undefined {
+  const parameter = typeof raw.$ref === 'string'
+    ? resolveLocalReference(document, raw.$ref)
+    : raw;
+  if (!isRecord(parameter) || typeof parameter.name !== 'string') return undefined;
+  const parameterContent = isRecord(parameter.content) ? parameter.content : {};
+  const contentType = Object.keys(parameterContent).find((key) => key.toLowerCase().includes('json')) ?? Object.keys(parameterContent)[0];
+  const content = contentType ? parameterContent[contentType] : undefined;
+  const schema = isRecord(parameter.schema)
+    ? parameter.schema
+    : isRecord(content) && isRecord(content.schema)
+      ? content.schema
+      : parameter;
+  const location = typeof parameter.in === 'string' ? parameter.in : 'query';
+  const required = parameter.required === true || location === 'path';
+  const dartName = toCamelCase(parameter.name);
+  const resolvedSchema = resolveSchemaDeep(document, schema);
+  const baseDartType = openApiDartType(resolvedSchema, document);
+  const defaultValueValue = required ? undefined : (parameter.default !== undefined ? parameter.default : (isRecord(schema) ? schema.default : undefined));
+  const defaultValue = defaultValueValue !== undefined ? dartLiteral(defaultValueValue, baseDartType) : undefined;
+  const style = typeof parameter.style === 'string' ? parameter.style : (location === 'query' ? 'form' : 'simple');
+  const explode = typeof parameter.explode === 'boolean' ? parameter.explode : style === 'form';
+  const parameterNullable = isRecord(resolvedSchema) && isSchemaNullable(resolvedSchema);
+  const dartType = parameterNullable || (!required && defaultValue === undefined)
+    ? nullableType(baseDartType, resolvedSchema)
+    : baseDartType;
+  return {
+    name: parameter.name,
+    dartName,
+    location,
+    dartType,
+    required,
+    ...(defaultValue !== undefined ? { defaultValue } : {}),
+    schema: resolvedSchema,
+    style,
+    explode,
+  };
+}
+
+function extractRequestBody(
+  document: OpenApiDocument,
+  operation: JsonRecord,
+  parameters: OperationParameter[],
+  operationName: string,
+  warnings: string[],
+  summary: OpenApiOperationSummary,
+): OperationParameter | undefined {
+  const swaggerBody = parameters.find((parameter) => parameter.location === 'body');
+  if (swaggerBody) {
+    const consumes = Array.isArray(operation.consumes)
+      ? operation.consumes.find((item): item is string => typeof item === 'string')
+      : Array.isArray(document.consumes)
+        ? document.consumes.find((item): item is string => typeof item === 'string')
+        : undefined;
+    return createRequestBodyParameter(
+      document,
+      swaggerBody.schema,
+      swaggerBody.required,
+      operationName,
+      consumes,
+      warnings,
+      summary,
+    );
+  }
+
+  if (!isRecord(operation.requestBody)) return undefined;
+  const requestBody = typeof operation.requestBody.$ref === 'string'
+    ? resolveLocalReference(document, operation.requestBody.$ref)
+    : operation.requestBody;
+  if (!isRecord(requestBody)) {
+    warnings.push(`${summary.method} ${summary.path}: request body reference could not be resolved; generated an untyped Map body.`);
+    return createRequestBodyParameter(document, undefined, true, operationName, undefined, warnings, summary);
+  }
+
+  const content = isRecord(requestBody.content) ? requestBody.content : {};
+  const mediaType = Object.keys(content).find((key) => key.toLowerCase().includes('json')) ?? Object.keys(content)[0];
+  const media = mediaType ? content[mediaType] : undefined;
+  const schema = isRecord(media) && isRecord(media.schema) ? media.schema : undefined;
+  if (!schema) {
+    warnings.push(`${summary.method} ${summary.path}: request body has no supported schema; generated an untyped Map body.`);
+  }
+  return createRequestBodyParameter(
+    document,
+    schema,
+    requestBody.required !== false,
+    operationName,
+    mediaType,
+    warnings,
+    summary,
+  );
+}
+
+function createRequestBodyParameter(
+  document: OpenApiDocument,
+  schema: unknown,
+  required: boolean,
+  operationName: string,
+  contentType: string | undefined,
+  warnings: string[],
+  summary: OpenApiOperationSummary,
+): OperationParameter {
+  if (contentType && !contentType.toLowerCase().includes('json')) {
+    warnings.push(`${summary.method} ${summary.path}: request content type "${contentType}" is not JSON; generated data serialization may need manual adjustment.`);
+  }
+
+  const resolved = resolveSchemaDeep(document, schema);
+  const rootType = isRecord(resolved) ? schemaType(resolved) : undefined;
+  const bodyNullable = isRecord(resolved) && isSchemaNullable(resolved);
+  if (isRecord(schema) && typeof schema.$ref === 'string' && isRecord(resolved) && resolved.$ref === schema.$ref) {
+    warnings.push(`${summary.method} ${summary.path}: request body schema reference "${schema.$ref}" could not be resolved locally.`);
+  }
+  const isRootMap = rootType === 'object'
+    && isRecord(resolved)
+    && !hasSchemaProperties(resolved)
+    && resolved.additionalProperties !== undefined;
+  const bodyModelClassName = `${toPascalCase(operationName)}Body`;
+  const parsedSchema = schema && !isRootMap && rootType !== 'union'
+    ? parseOpenApiResponseSchema(document, schema, bodyModelClassName)
+    : undefined;
+
+  if (parsedSchema) {
+    const providerBaseType = parsedSchema.rootKind === 'array' ? 'List<dynamic>' : 'Map<String, dynamic>';
+    return {
+      name: 'body',
+      dartName: 'body',
+      location: 'body',
+      dartType: `${bodyModelClassName}${required && !bodyNullable ? '' : '?'}`,
+      providerDartType: `${providerBaseType}${required && !bodyNullable ? '' : '?'}`,
+      required,
+      schema,
+      bodyModelClassName,
+      bodyModelPath: `param/${toSnakeCase(bodyModelClassName)}.dart`,
+      bodyModelSchema: parsedSchema,
+      contentType,
+    };
+  }
+
+  if (!schema) {
+    return {
+      name: 'body',
+      dartName: 'body',
+      location: 'body',
+      dartType: required && !bodyNullable ? 'Map<String, dynamic>' : 'Map<String, dynamic>?',
+      providerDartType: required && !bodyNullable ? 'Map<String, dynamic>' : 'Map<String, dynamic>?',
+      required,
+      contentType,
+    };
+  }
+
+  if (rootType === 'union') {
+    warnings.push(`${summary.method} ${summary.path}: request body uses a multi-type JSON Schema union; generated it as dynamic.`);
+  } else if (isRecord(resolved) && (Array.isArray(resolved.oneOf) || Array.isArray(resolved.anyOf))) {
+    warnings.push(`${summary.method} ${summary.path}: request body uses oneOf/anyOf; generated it as dynamic and requires manual serialization review.`);
+  } else if (isRootMap) {
+    warnings.push(`${summary.method} ${summary.path}: map request body is kept as Map<String, dynamic>; map value constraints are not represented in a dedicated DTO.`);
+  } else if (rootType === 'object') {
+    warnings.push(`${summary.method} ${summary.path}: request body object could not be converted to a typed DTO; kept as Map<String, dynamic>.`);
+  }
+
+  const dartType = openApiDartType(resolved, document);
+  const nullableDartType = required && !bodyNullable ? dartType : nullableType(dartType, resolved);
+  return {
+    name: 'body',
+    dartName: 'body',
+    location: 'body',
+    dartType: nullableDartType,
+    providerDartType: nullableDartType,
+    required,
+    schema,
+    contentType,
+  };
+}
+
+function extractResponseSchema(
+  document: OpenApiDocument,
+  operation: JsonRecord,
+  warnings: string[],
+  summary: OpenApiOperationSummary,
+): unknown {
+  const responses = isRecord(operation.responses) ? operation.responses : {};
+  const keys = Object.keys(responses);
+  const successful = keys
+    .filter((key) => /^2(?:\d\d|XX)$/i.test(key))
+    .sort((left, right) => {
+      if (left.toUpperCase() === '2XX') return 1;
+      if (right.toUpperCase() === '2XX') return -1;
+      return Number(left) - Number(right);
+    });
+  // Error responses are deliberately excluded: a 400 schema must never become the success return type.
+  if (successful.length > 1) {
+    warnings.push(`${summary.method} ${summary.path}: multiple successful response codes are documented (${successful.join(', ')}); the first successful response with a schema is used.`);
+  }
+  const candidates = successful.length > 0 ? successful : (keys.includes('default') ? ['default'] : []);
+  if (successful.length === 0 && candidates.includes('default')) {
+    warnings.push(`${summary.method} ${summary.path}: no explicit 2xx response is documented; the default response schema is being used as a best-effort return type.`);
+  }
+
+  for (const status of candidates) {
+    let response = responses[status];
+    if (isRecord(response) && typeof response.$ref === 'string') {
+      const reference = response.$ref;
+      response = resolveLocalReference(document, reference);
+      if (!isRecord(response)) {
+        warnings.push(`${summary.method} ${summary.path}: response reference "${reference}" could not be resolved locally.`);
+        continue;
+      }
+    }
+    if (!isRecord(response)) continue;
+
+    if (document.swagger === '2.0') {
+      if (isRecord(response.schema)) return response.schema;
+      continue;
+    }
+
+    const content = isRecord(response.content) ? response.content : {};
+    const mediaType = Object.keys(content).find((key) => key.toLowerCase().includes('json')) ?? Object.keys(content)[0];
+    const media = mediaType ? content[mediaType] : undefined;
+    if (isRecord(media) && isRecord(media.schema)) return media.schema;
+    if (Object.keys(content).length > 0 && !warnings.some((warning) => warning.startsWith(`${summary.method} ${summary.path}: response content`))) {
+      warnings.push(`${summary.method} ${summary.path}: response content is not a supported schema; checking other successful responses.`);
+    }
+  }
+  return undefined;
+}
+
+function collectSchemaWarnings(
+  document: OpenApiDocument,
+  schema: unknown,
+  context: string,
+  warnings: string[],
+): void {
+  const visitedObjects = new Set<object>();
+  const visitedRefs = new Set<string>();
+  const add = (message: string): void => {
+    if (!warnings.includes(message)) warnings.push(message);
+  };
+
+  const visit = (value: unknown, path: string, depth: number): void => {
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => visit(item, `${path}[${index}]`, depth + 1));
+      return;
+    }
+    if (!isRecord(value) || visitedObjects.has(value)) return;
+    visitedObjects.add(value);
+
+    if (typeof value.$ref === 'string') {
+      const reference = value.$ref;
+      if (!reference.startsWith('#/')) {
+        add(`${context}: external schema reference "${reference}" at ${path} is not resolved; affected fields may become dynamic.`);
+      } else if (!visitedRefs.has(reference)) {
+        visitedRefs.add(reference);
+        const resolved = resolveLocalReference(document, reference);
+        if (!resolved) add(`${context}: local schema reference "${reference}" at ${path} could not be resolved.`);
+        else visit(resolved, path, depth + 1);
+      }
+    }
+
+    if ((Array.isArray(value.oneOf) || Array.isArray(value.anyOf)) && depth > 0) {
+      add(`${context}: nested oneOf/anyOf schema at ${path} is represented as dynamic.`);
+    }
+    if (Array.isArray(value.type) && value.type.filter((item) => item !== 'null' && typeof item === 'string').length > 1) {
+      add(`${context}: multi-type JSON Schema union at ${path} is represented as dynamic.`);
+    }
+    if (Array.isArray(value.enum) && value.enum.length > 0) {
+      add(`${context}: enum constraint at ${path} is represented by its primitive Dart type; allowed values are not enforced.`);
+    }
+    if (hasSchemaProperties(value) && value.additionalProperties !== undefined && value.additionalProperties !== false) {
+      add(`${context}: additionalProperties alongside declared properties at ${path} is not emitted as a separate map field.`);
+    }
+    if (isRecord(value.patternProperties)) {
+      add(`${context}: patternProperties at ${path} is not represented in generated Dart types.`);
+    }
+    if (value.not !== undefined) {
+      add(`${context}: JSON Schema not constraint at ${path} is not represented in generated Dart types.`);
+    }
+    if (isRecord(value.discriminator)) {
+      add(`${context}: discriminator at ${path} is not used to generate polymorphic Dart classes.`);
+    }
+    if (value.format === 'binary' || value.type === 'file') {
+      add(`${context}: binary/file schema at ${path} requires manual Dio FormData handling.`);
+    }
+
+    if (isRecord(value.properties)) {
+      for (const [name, property] of Object.entries(value.properties)) visit(property, `${path}.${name}`, depth + 1);
+    }
+    if (value.items !== undefined) visit(value.items, `${path}[]`, depth + 1);
+    if (value.additionalProperties !== undefined && value.additionalProperties !== true && value.additionalProperties !== false) {
+      visit(value.additionalProperties, `${path}.*`, depth + 1);
+    }
+    for (const key of ['allOf', 'oneOf', 'anyOf'] as const) {
+      if (Array.isArray(value[key])) visit(value[key], `${path}.${key}`, depth + 1);
+    }
+  };
+
+  visit(schema, '$', 0);
+}
+
+function buildResponse(
+  document: OpenApiDocument,
+  schema: unknown,
+  operationName: string,
+  featureName: string,
+  modelSuffix: string,
+  entitySuffix: string,
+  warnings: string[],
+  summary: OpenApiOperationSummary,
+  modelNameRegistry: Map<string, string>,
+): OperationResponse {
+  if (!schema) return { kind: 'void', nullable: false };
+
+  const outerSchema = resolveOpenApiSchema(document, schema) ?? resolveSchemaDeep(document, schema);
+  let payloadSchemaInput: unknown = schema;
+  let resolved = outerSchema;
+  let nullableFromEnvelope = isRecord(outerSchema) && isSchemaNullable(outerSchema);
+  let dataEnvelopeOptional = false;
+
+  // CResponse.innerDataValue unwraps a top-level `data` key. Generate against that exact payload schema.
+  const outerRecord = isRecord(outerSchema) ? outerSchema : undefined;
+  const outerProperties = outerRecord && isRecord(outerRecord.properties) ? outerRecord.properties : undefined;
+  if (outerRecord && outerProperties && hasSchemaProperties(outerRecord) && isRecord(outerProperties.data)) {
+    payloadSchemaInput = outerProperties.data;
+    resolved = resolveOpenApiSchema(document, payloadSchemaInput) ?? resolveSchemaDeep(document, payloadSchemaInput);
+    const dataIsRequired = Array.isArray(outerRecord.required) && outerRecord.required.includes('data');
+    if (!dataIsRequired) {
+      nullableFromEnvelope = true;
+      dataEnvelopeOptional = true;
+      warnings.push(`${summary.method} ${summary.path}: response envelope contains an optional top-level data field; the generated return type is nullable and checks for the missing envelope key.`);
+    }
+    if (isRecord(resolved) && isSchemaNullable(resolved)) nullableFromEnvelope = true;
+  }
+
+  if (!isRecord(resolved)) {
+    warnings.push(`${summary.method} ${summary.path}: response schema could not be resolved; generated a dynamic response.`);
+    return { kind: 'primitive', primitiveType: 'dynamic', innerDataGetter: 'innerDataValue', nullable: nullableFromEnvelope, dataEnvelopeOptional };
+  }
+
+  const type = schemaType(resolved);
+  const nullable = nullableFromEnvelope || isSchemaNullable(resolved);
+  if (Array.isArray(resolved.oneOf) || Array.isArray(resolved.anyOf)) {
+    warnings.push(`${summary.method} ${summary.path}: response uses oneOf/anyOf; generated it as dynamic and requires manual review.`);
+    return { kind: 'primitive', primitiveType: 'dynamic', innerDataGetter: 'innerDataValue', nullable, dataEnvelopeOptional };
+  }
+  if (type === 'union') {
+    warnings.push(`${summary.method} ${summary.path}: response type is a multi-type JSON Schema union; it is exposed as dynamic.`);
+    return { kind: 'primitive', primitiveType: 'dynamic', innerDataGetter: 'innerDataValue', nullable, dataEnvelopeOptional };
+  }
+  if (type === 'object' && !hasSchemaProperties(resolved) && resolved.additionalProperties !== undefined) {
+    const valueSchema = isRecord(resolved.additionalProperties) ? resolveSchemaDeep(document, resolved.additionalProperties) : undefined;
+    const rawValueType = valueSchema ? openApiDartType(valueSchema, document) : 'dynamic';
+    const supportedValueType = ['String', 'int', 'double', 'bool', 'dynamic'].includes(rawValueType);
+    if (!supportedValueType) {
+      warnings.push(`${summary.method} ${summary.path}: map response values use ${rawValueType}; values are exposed as dynamic.`);
+    }
+    return {
+      kind: 'map',
+      mapValueType: supportedValueType ? rawValueType : 'dynamic',
+      mapValueNullable: isRecord(valueSchema) ? isSchemaNullable(valueSchema) : true,
+      nullable,
+      dataEnvelopeOptional,
+    };
+  }
+  if (['string', 'integer', 'number', 'boolean'].includes(type ?? '')) {
+    const primitiveType = openApiDartType(resolved, document) as PrimitiveDartType;
+    const getter: Record<string, OperationResponse['innerDataGetter']> = {
+      String: 'innerDataString',
+      int: 'innerDataInt',
+      double: 'innerDataDouble',
+      bool: 'innerDataBool',
+    };
+    return {
+      kind: 'primitive',
+      primitiveType,
+      innerDataGetter: getter[primitiveType] ?? 'innerDataValue',
+      nullable,
+      dataEnvelopeOptional,
+    };
+  }
+
+  const preferredName = rootComponentName(payloadSchemaInput)
+    ?? (typeof resolved.title === 'string' ? toPascalCase(resolved.title) : buildParamsBaseName(featureName, operationName));
+  const modelBaseName = reserveModelName(preferredName, payloadSchemaInput, modelNameRegistry, warnings, summary);
+  const parsedSchema = parseOpenApiResponseSchema(document, payloadSchemaInput, modelBaseName);
+  if (!parsedSchema) {
+    warnings.push(`${summary.method} ${summary.path}: response schema is not a supported object/array; generated a dynamic response.`);
+    return { kind: 'primitive', primitiveType: 'dynamic', innerDataGetter: 'innerDataValue', nullable, dataEnvelopeOptional };
+  }
+
+  return {
+    kind: 'model',
+    modelBaseName,
+    modelClassName: `${modelBaseName}${modelSuffix}`,
+    entityClassName: `${modelBaseName}${entitySuffix}`,
+    parsedSchema,
+    nullable,
+    dataEnvelopeOptional,
+  };
+}
+
+function openApiDartType(schema: unknown, document?: OpenApiDocument): string {
+  const resolved = document ? resolveSchemaDeep(document, schema) : schema;
+  if (!isRecord(resolved)) return 'dynamic';
+  switch (schemaType(resolved)) {
+    case 'string': return 'String';
+    case 'integer': return 'int';
+    case 'number': return 'double';
+    case 'boolean': return 'bool';
+    case 'array': {
+      const itemSchema = document ? resolveSchemaDeep(document, resolved.items) : resolved.items;
+      const itemType = openApiDartType(itemSchema, document);
+      const nullableItem = isRecord(itemSchema) && isSchemaNullable(itemSchema) && itemType !== 'dynamic' ? '?' : '';
+      return `List<${itemType}${nullableItem}>`;
+    }
+    case 'object': {
+      if (!hasSchemaProperties(resolved) && isRecord(resolved.additionalProperties)) {
+        const valueSchema = document ? resolveSchemaDeep(document, resolved.additionalProperties) : resolved.additionalProperties;
+        const valueType = openApiDartType(valueSchema, document);
+        const nullableValue = isRecord(valueSchema) && isSchemaNullable(valueSchema) && valueType !== 'dynamic' ? '?' : '';
+        return `Map<String, ${valueType}${nullableValue}>`;
+      }
+      return 'Map<String, dynamic>';
+    }
+    default: return 'dynamic';
+  }
+}
+
+function renderProviderMethod(operation: OperationInput): string {
+  const params = operation.parameters;
+  const signature = params.length === 0
+    ? `  Future<CResponse> ${operation.dartName}()`
+    : `  Future<CResponse> ${operation.dartName}({\n${params.map((parameter) => `    ${parameter.required ? 'required ' : ''}${parameter.providerDartType ?? parameter.dartType} ${parameter.dartName}${parameter.defaultValue !== undefined ? ` = ${parameter.defaultValue}` : ''},`).join('\n')}\n  })`;
+  const pathParams = params.filter((parameter) => parameter.location === 'path');
+  const pathSegments = operationPathSegments(operation, pathParams);
+  const queryParams = params.filter((parameter) => parameter.location === 'query');
+  const queryMap = queryParams.map(queryParameterEntry).join('\n          ');
+  const urlPath = queryParams.length > 0
+    ? `Uri(pathSegments: [${pathSegments.join(', ')}], queryParametersAll: {\n          ${queryMap}\n        }).toString()`
+    : `Uri(pathSegments: [${pathSegments.join(', ')}]).toString()`;
+  const body = params.find((parameter) => parameter.location === 'body');
+  const headers = params.filter((parameter) => parameter.location === 'header');
+  const configArgs = [
+    `        method: Method.${operationMethod(operation)},`,
+    `        urlPath: ${urlPath},`,
+    ...(body ? [`        data: ${body.dartName},`] : []),
+    ...(headers.length > 0 ? [`        headers: { ${headers.map((parameter) => `${parameter.required ? '' : `if (${parameter.dartName} != null) `}'${escapeDart(parameter.name)}': ${headerParameterValue(parameter)},`).join(' ')} },`] : []),
+  ];
+  const requestOptions = operation.needToken === false ? '\n      needToken: false,' : '';
+  return `${signature} {\n    return _requester.request(\n      key: '${escapeDart(operation.requestKey)}',\n      dioConfig: DioConfig(\n${configArgs.join('\n')}\n      ),${requestOptions}\n    );\n  }`;
+}
+
+function queryParameterEntry(parameter: OperationParameter): string {
+  const baseType = parameter.dartType.replace(/\?$/, '');
+  const optionalGuard = parameter.required || parameter.defaultValue !== undefined
+    ? ''
+    : `if (${parameter.dartName} != null) `;
+  if (baseType.startsWith('Map<String,')) {
+    if (parameter.style === 'deepObject') {
+      return `${optionalGuard}...${parameter.dartName}.map((key, value) => MapEntry('${escapeDart(parameter.name)}[\$key]', [value.toString()])),`;
+    }
+    if (parameter.style === 'form' && parameter.explode !== false) {
+      return `${optionalGuard}...${parameter.dartName}.map((key, value) => MapEntry(key, [value.toString()])),`;
+    }
+    return `${optionalGuard}'${escapeDart(parameter.name)}': [${parameter.dartName}.entries.map((entry) => '\${entry.key},\${entry.value}').join(',')],`;
+  }
+  return `${optionalGuard}'${escapeDart(parameter.name)}': ${queryParameterValues(parameter)},`;
+}
+
+function queryParameterValues(parameter: OperationParameter): string {
+  const baseType = parameter.dartType.replace(/\?$/, '');
+  if (baseType.startsWith('List<')) {
+    const values = `${parameter.dartName}.map((value) => value.toString())`;
+    if (parameter.style === 'spaceDelimited') return `[${values}.join(' ')]`;
+    if (parameter.style === 'pipeDelimited') return `[${values}.join('|')]`;
+    return parameter.explode === false ? `[${values}.join(',')]` : `${values}.toList()`;
+  }
+  return `[${parameter.dartName}.toString()]`;
+}
+
+function headerParameterValue(parameter: OperationParameter): string {
+  if (parameter.dartType.replace(/\?$/, '').startsWith('List<')) {
+    return `${parameter.dartName}.map((value) => value.toString()).join(',')`;
+  }
+  return `${parameter.dartName}.toString()`;
+}
+
+function renderRepositoryMethod(operation: OperationInput): string {
+  const returnType = responseReturnType(operation.response);
+  const params = repositoryParameter(operation);
+  return `  Future<${returnType}> ${operation.dartName}(${params});`;
+}
+
+function renderRepositoryImplMethod(operation: OperationInput, _featureName: string): string {
+  const returnType = responseReturnType(operation.response);
+  const params = repositoryParameter(operation);
+  const callArgs = operation.parameters.map((parameter) => {
+    const value = operation.useParamsClass ? `param.${parameter.dartName}` : parameter.dartName;
+    const serializedValue = parameter.bodyModelClassName
+      ? (parameter.dartType.endsWith('?') ? `${value}?.toJson()` : `${value}.toJson()`)
+      : value;
+    return `      ${parameter.dartName}: ${serializedValue},`;
+  }).join('\n');
+  const apiCall = `apiProvider.${operation.dartName}(${callArgs ? `\n${callArgs}\n    ` : ''})`;
+  const responseCheck = '    if (!response.isSuccess) throw ApiException.fromResponse(response);';
+  const envelopeGuard = operation.response.dataEnvelopeOptional
+    ? "\n\n    if (response.data is Map && !response.data.containsKey('data')) return null;"
+    : '';
+
+  if (operation.response.kind === 'void') {
+    return `  @override\n  Future<void> ${operation.dartName}(${params}) async {\n    final CResponse response = await ${apiCall};\n\n${responseCheck}\n  }`;
+  }
+  if (operation.response.kind === 'map') {
+    const mapValueType = operation.response.mapValueType ?? 'dynamic';
+    const mapDeclaration = operation.response.nullable
+      ? '\n\n    final Map<String, dynamic>? innerData = response.innerDataMapOrNull;\n    if (innerData == null) return null;'
+      : '\n\n    final Map<String, dynamic> innerData = response.innerDataMap;';
+    const valueExpression = mapValueExpression(mapValueType, operation.response.mapValueNullable === true, 'value');
+    return `  @override\n  Future<${returnType}> ${operation.dartName}(${params}) async {\n    final CResponse response = await ${apiCall};\n\n${responseCheck}${envelopeGuard}${mapDeclaration}\n\n    return innerData.map((key, value) => MapEntry(key, ${valueExpression}));\n  }`;
+  }
+  if (operation.response.kind === 'primitive') {
+    const usesNullableMapGetter = operation.response.innerDataGetter === 'innerDataMapOrNull';
+    const nullGuard = operation.response.nullable && !usesNullableMapGetter
+      ? '\n\n    if (response.innerDataValue == null) return null;'
+      : '';
+    return `  @override\n  Future<${returnType}> ${operation.dartName}(${params}) async {\n    final CResponse response = await ${apiCall};\n\n${responseCheck}${envelopeGuard}${nullGuard}\n\n    return response.${operation.response.innerDataGetter};\n  }`;
+  }
+  const modelClass = operation.response.modelClassName!;
+  const getter = operation.response.parsedSchema?.rootKind === 'array' ? 'innerDataList' : 'innerDataMap';
+  const nullableGuard = operation.response.nullable
+    ? operation.response.parsedSchema?.rootKind === 'object'
+      ? '\n\n    final Map<String, dynamic>? innerData = response.innerDataMapOrNull;\n    if (innerData == null) return null;'
+      : '\n\n    if (response.innerDataValue == null) return null;'
+    : '';
+  const innerDataExpression = operation.response.nullable && getter === 'innerDataMap'
+    ? 'innerData'
+    : `response.${getter}`;
+  return `  @override\n  Future<${returnType}> ${operation.dartName}(${params}) async {\n    final CResponse response = await ${apiCall};\n\n${responseCheck}${envelopeGuard}${nullableGuard}\n\n    final ${modelClass} model = ${modelClass}.fromJson(\n      innerData: ${innerDataExpression},\n    );\n\n    return model.toEntity();\n  }`;
+}
+
+function mapValueExpression(type: string, nullable: boolean, variable: string): string {
+  switch (type) {
+    case 'String': return `${variable} as String${nullable ? '?' : ''}`;
+    case 'int': return nullable ? `(${variable} as num?)?.toInt()` : `(${variable} as num).toInt()`;
+    case 'double': return nullable ? `(${variable} as num?)?.toDouble()` : `(${variable} as num).toDouble()`;
+    case 'bool': return `${variable} as bool${nullable ? '?' : ''}`;
+    default: return variable;
+  }
+}
+
+function renderParamsClass(className: string, parameters: OperationParameter[], requestBody?: OperationParameter): string {
+  const bodyImport = requestBody?.bodyModelPath
+    ? `import './${requestBody.bodyModelPath.split('/').pop()}';\n\n`
+    : '';
+  const fields = parameters.map((parameter) => `  final ${parameter.dartType} ${parameter.dartName};`).join('\n');
+  const constructor = parameters.map((parameter) => {
+    const required = parameter.required && parameter.defaultValue === undefined ? 'required ' : '';
+    const defaultValue = parameter.defaultValue !== undefined ? ` = ${parameter.defaultValue}` : '';
+    return `    ${required}this.${parameter.dartName}${defaultValue},`;
+  }).join('\n');
+  return `${bodyImport}class ${className} {\n${fields}\n\n  const ${className}({\n${constructor}\n  });\n}\n`;
+}
+
+function renderUseCase(
+  operation: OperationInput,
+  featureClassName: string,
+  useCaseBaseImport: string,
+): { content: string; imports: string[]; registration: string } {
+  const useCaseClassName = `${toPascalCase(operation.name)}UseCase`;
+  const repositoryName = `${toCamelCase(featureClassName)}Repository`;
+  const paramType = operation.useParamsClass
+    ? `${operationParamsBaseName(operation)}Params`
+    : operation.parameters.length === 1
+      ? operation.parameters[0].dartType
+      : 'NoParams';
+  const callArg = operation.parameters.length === 0
+    ? ''
+    : operation.useParamsClass
+      ? 'param: param'
+      : `${operation.parameters[0].dartName}: param`;
+  const returnType = responseReturnType(operation.response);
+  const repositoryImport = `../repositories/${toSnakeCase(featureClassName)}_repository.dart`;
+  const entityImport = operation.response.kind === 'model'
+    ? `../entities/${toSnakeCase(operation.response.modelBaseName!)}_entity.dart`
+    : undefined;
+  const paramsImport = operation.useParamsClass
+    ? `../../param/${toSnakeCase(operationParamsBaseName(operation))}_param.dart`
+    : undefined;
+  const requestBodyImport = !operation.useParamsClass && operation.requestBody?.bodyModelPath
+    ? `../../${operation.requestBody.bodyModelPath}`
+    : undefined;
+  const imports = [
+    `import '${useCaseBaseImport}';`,
+    ...(paramsImport ? [`import '${paramsImport}';`] : []),
+    ...(requestBodyImport ? [`import '${requestBodyImport}';`] : []),
+    ...(entityImport ? [`import '${entityImport}';`] : []),
+    `import '${repositoryImport}';`,
+  ];
+  const constructor = `${useCaseClassName}(this.${repositoryName});`;
+  const body = `  @override\n  Future<${returnType}> call(${paramType} param) {\n    return ${repositoryName}.${operation.dartName}(${callArg});\n  }`;
+  const coreImports = imports.filter((item) => item.includes('/core/'));
+  const featureImports = imports.filter((item) => !coreImports.includes(item));
+  const importHeader = [coreImports.join('\n'), featureImports.join('\n')].filter(Boolean).join('\n\n');
+  const content = `${importHeader}\n\nclass ${useCaseClassName} extends UseCase<${returnType}, ${paramType}> {\n  final ${toPascalCase(featureClassName)}Repository ${repositoryName};\n\n  ${constructor}\n\n${body}\n}\n`;
+  return {
+    content,
+    imports: [`import '../domain/usecases/${toSnakeCase(operation.name)}_usecase.dart';`],
+    registration: `    Get.lazyPut<${useCaseClassName}>(\n      () => ${useCaseClassName}(\n        Get.find<${toPascalCase(featureClassName)}Repository>(),\n      ),\n    );`,
+  };
+}
+
+function renderBinding(
+  featureClassName: string,
+  featureName: string,
+  operations: OperationInput[],
+  imports: string[],
+  registrations: string[],
+): { content: string; imports: string[]; statements: string[] } {
+  const apiProviderImport = `import '../data/datasources/${featureName}_api_provider.dart';`;
+  const repositoryImplImport = `import '../data/repositories_impl/${featureName}_repository_impl.dart';`;
+  const repositoryImport = `import '../domain/repositories/${featureName}_repository.dart';`;
+  const cancelImport = `import '../domain/usecases/cancel_${featureName}_requests_usecase.dart';`;
+  const controllerImport = `import '../presentation/controllers/${featureName}_controller.dart';`;
+  const useCaseImports = unique([...imports.filter((item) => item.includes('/domain/usecases/')), cancelImport]).sort();
+  const allImports = unique([
+    "import 'package:get/get.dart';",
+    apiProviderImport,
+    repositoryImplImport,
+    repositoryImport,
+    ...useCaseImports,
+    controllerImport,
+  ]);
+  const statements = [
+    `    Get.lazyPut<${featureClassName}ApiProvider>(\n      () => ${featureClassName}ApiProvider(),\n    );`,
+    `    Get.lazyPut<${featureClassName}Repository>(\n      () => ${featureClassName}RepositoryImpl(\n        apiProvider: Get.find<${featureClassName}ApiProvider>(),\n      ),\n    );`,
+    ...registrations,
+    `    Get.lazyPut<Cancel${featureClassName}RequestsUseCase>(\n      () => Cancel${featureClassName}RequestsUseCase(\n        Get.find<${featureClassName}Repository>(),\n      ),\n    );`,
+    `    Get.lazyPut<${featureClassName}Controller>(\n      () => ${featureClassName}Controller(\n${operations.map((operation) => `        ${toCamelCase(operation.name)}UseCase: Get.find<${toPascalCase(operation.name)}UseCase>(),`).join('\n')}\n        cancel${featureClassName}RequestsUseCase: Get.find<Cancel${featureClassName}RequestsUseCase>(),\n      ),\n    );`,
+  ];
+  const packageImports = allImports.filter((item) => item.includes("package:"));
+  const localImports = allImports.filter((item) => !packageImports.includes(item));
+  const importHeader = [packageImports.join('\n'), localImports.join('\n')].filter(Boolean).join('\n\n');
+  const content = `${importHeader}\n\nclass ${featureClassName}Binding extends Bindings {\n  @override\n  void dependencies() {\n${statements.join('\n\n')}\n  }\n}\n`;
+  return { content, imports: allImports, statements };
+}
+
+function renderProviderFile(featureClassName: string, imports: string[], members: string[]): string {
+  return `${imports.join('\n')}\n\nclass ${featureClassName}ApiProvider {\n  final CancelableApiRequester _requester = CancelableApiRequester(\n    apiClient: apiClient,\n  );\n\n${members.join('\n\n')}\n}\n`;
+}
+
+function renderRepositoryFile(featureClassName: string, imports: string[], members: string[]): string {
+  const paramsImports = imports.filter((item) => item.includes('/param/'));
+  const entityImports = imports.filter((item) => !paramsImports.includes(item));
+  const importHeader = [paramsImports.join('\n'), entityImports.join('\n')].filter(Boolean).join('\n\n');
+  const header = importHeader ? `${importHeader}\n\n` : '';
+  return `${header}abstract class ${featureClassName}Repository {\n${members.join('\n\n')}\n}\n`;
+}
+
+function renderRepositoryImplFile(featureClassName: string, _featureName: string, imports: string[], members: string[]): string {
+  const appImports = imports.filter((item) => item.includes('/app/api_network/'));
+  const featureImports = imports.filter((item) => !appImports.includes(item));
+  const importHeader = [appImports.join('\n'), featureImports.join('\n')].filter(Boolean).join('\n\n');
+  return `${importHeader}\n\nclass ${featureClassName}RepositoryImpl implements ${featureClassName}Repository {\n  final ${featureClassName}ApiProvider apiProvider;\n\n  const ${featureClassName}RepositoryImpl({\n    required this.apiProvider,\n  });\n\n${members.join('\n\n')}\n}\n`;
+}
+
+function renderCancelProviderMethod(featureClassName: string): string {
+  const readable = toPascalCase(featureClassName);
+  return `  void cancelPendingRequests() {\n    _requester.cancelAll(\n      reason: '${readable} controller closed',\n    );\n  }`;
+}
+
+function renderCancelRepositoryMethod(): string {
+  return '  void cancelPendingRequests();';
+}
+
+function renderCancelRepositoryImplMethod(): string {
+  return '  @override\n  void cancelPendingRequests() {\n    apiProvider.cancelPendingRequests();\n  }';
+}
+
+function renderCancelUseCase(featureClassName: string): string {
+  const featureName = toCamelCase(featureClassName);
+  return `import '../repositories/${toSnakeCase(featureClassName)}_repository.dart';\n\nclass Cancel${featureClassName}RequestsUseCase {\n  final ${toPascalCase(featureClassName)}Repository ${featureName}Repository;\n\n  const Cancel${featureClassName}RequestsUseCase(\n    this.${featureName}Repository,\n  );\n\n  void call() {\n    ${featureName}Repository.cancelPendingRequests();\n  }\n}\n`;
+}
+
+function renderController(featureClassName: string, operations: OperationInput[]): string {
+  const imports = [
+    "import 'package:get/get.dart';",
+    `import '../../domain/usecases/cancel_${toSnakeCase(featureClassName)}_requests_usecase.dart';`,
+    ...operations.map((operation) => `import '../../domain/usecases/${toSnakeCase(operation.name)}_usecase.dart';`),
+  ];
+  const fields = [
+    ...operations.map((operation) => `  final ${toPascalCase(operation.name)}UseCase ${toCamelCase(operation.name)}UseCase;`),
+    `  final Cancel${featureClassName}RequestsUseCase cancel${featureClassName}RequestsUseCase;`,
+  ];
+  const constructorFields = [
+    ...operations.map((operation) => `    required this.${toCamelCase(operation.name)}UseCase,`),
+    `    required this.cancel${featureClassName}RequestsUseCase,`,
+  ];
+  const allImports = unique(imports);
+  const packageImports = allImports.filter((item) => item.includes('package:'));
+  const localImports = allImports.filter((item) => !packageImports.includes(item));
+  const importHeader = [packageImports.join('\n'), localImports.join('\n')].filter(Boolean).join('\n\n');
+  return `${importHeader}\n\nclass ${featureClassName}Controller extends GetxController {\n${fields.join('\n')}\n\n  ${featureClassName}Controller({\n${constructorFields.join('\n')}\n  });\n\n  @override\n  void onClose() {\n    cancel${featureClassName}RequestsUseCase();\n    super.onClose();\n  }\n}\n`;
+}
+
+function renderView(featureClassName: string): string {
+  return `import 'package:flutter/material.dart';\n\nclass ${featureClassName}View extends StatelessWidget {\n  const ${featureClassName}View({super.key});\n\n  @override\n  Widget build(BuildContext context) {\n    return const SizedBox.shrink();\n  }\n}\n`;
+}
+
+function repositoryParameter(operation: OperationInput): string {
+  if (operation.parameters.length === 0) return '';
+  const parameters = operation.useParamsClass
+    ? [`required ${operationParamsBaseName(operation)}Params param,`]
+    : [`${operation.parameters[0].required ? 'required ' : ''}${operation.parameters[0].dartType} ${operation.parameters[0].dartName},`];
+  return `{\n${parameters.map((parameter) => `    ${parameter}`).join('\n')}\n  }`;
+}
+
+function buildRequestKey(featureName: string, operationName: string): string {
+  const featureClass = toPascalCase(featureName);
+  const operationClass = toPascalCase(operationName);
+  const verb = operationClass.match(/^(Get|Fetch|List|Create|Add|Post|Put|Patch|Delete|Update|Revoke|Cancel)/)?.[1] ?? '';
+  let suffix = operationClass.slice(verb.length);
+  if (suffix.startsWith(featureClass)) suffix = suffix.slice(featureClass.length);
+  else if (!verb && operationClass.endsWith(featureClass)) suffix = operationClass.slice(0, -featureClass.length);
+  if (!suffix) suffix = verb || operationClass;
+  return `${featureName}-${toSnakeCase(suffix)}`;
+}
+
+function operationParamsBaseName(operation: OperationInput): string {
+  return operation.paramsBaseName;
+}
+
+function buildParamsBaseName(featureName: string, operationName: string): string {
+  const stripped = stripOperationVerb(operationName);
+  return toSnakeCase(stripped) === featureName ? toPascalCase(operationName) : stripped;
+}
+
+function rootComponentName(schema: unknown): string | undefined {
+  if (!isRecord(schema) || typeof schema.$ref !== 'string' || !schema.$ref.startsWith('#/')) return undefined;
+  const last = schema.$ref.split('/').pop();
+  return last ? toPascalCase(last.replace(/~1/g, '/').replace(/~0/g, '~')) : undefined;
+}
+
+function stableSerialize(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableSerialize).join(',')}]`;
+  if (!isRecord(value)) return JSON.stringify(value) ?? String(value);
+  return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableSerialize(value[key])}`).join(',')}}`;
+}
+
+function reserveModelName(
+  preferredName: string,
+  schema: unknown,
+  registry: Map<string, string>,
+  warnings: string[],
+  summary: OpenApiOperationSummary,
+): string {
+  const preferred = toPascalCase(preferredName);
+  const signature = stableSerialize(schema);
+  const existing = registry.get(preferred);
+  if (!existing) {
+    registry.set(preferred, signature);
+    return preferred;
+  }
+  if (existing === signature) return preferred;
+  let suffix = 2;
+  while (registry.has(`${preferred}${suffix}`)) suffix += 1;
+  const allocated = `${preferred}${suffix}`;
+  registry.set(allocated, signature);
+  warnings.push(`${summary.method} ${summary.path}: response schema name "${preferred}" conflicts with another selected response; generated "${allocated}" instead.`);
+  return allocated;
+}
+
+function responseReturnType(response: OperationResponse): string {
+  if (response.kind === 'void') return 'void';
+  if (response.kind === 'map') {
+    const valueType = response.mapValueType ?? 'dynamic';
+    const nullableValue = response.mapValueNullable && valueType !== 'dynamic' ? '?' : '';
+    const type = `Map<String, ${valueType}${nullableValue}>`;
+    return response.nullable ? `${type}?` : type;
+  }
+  const type = response.kind === 'primitive' ? response.primitiveType! : response.entityClassName!;
+  return response.nullable && type !== 'dynamic' ? `${type}?` : type;
+}
+
+function isSchemaNullable(schema: JsonRecord): boolean {
+  return schema.nullable === true || (Array.isArray(schema.type) && schema.type.includes('null'));
+}
+
+function nullableType(type: string, _schema: unknown): string {
+  return type === 'dynamic' || type.endsWith('?') ? type : `${type}?`;
+}
+
+function hasSchemaProperties(schema: JsonRecord): boolean {
+  return isRecord(schema.properties) && Object.keys(schema.properties).length > 0;
+}
+
+function schemaType(schema: JsonRecord): string | undefined {
+  if (Array.isArray(schema.type)) {
+    const types = schema.type.filter((value): value is string => value !== 'null' && typeof value === 'string');
+    return types.length > 1 ? 'union' : types[0];
+  }
+  if (typeof schema.type === 'string') return schema.type;
+  if (isRecord(schema.properties) || Array.isArray(schema.allOf) || schema.additionalProperties !== undefined) return 'object';
+  return undefined;
+}
+
+function resolveSchemaDeep(document: OpenApiDocument, schema: unknown): unknown {
+  let current = schema;
+  const visited = new Set<string>();
+  while (isRecord(current) && typeof current.$ref === 'string') {
+    const reference = current.$ref;
+    if (visited.has(reference)) break;
+    visited.add(reference);
+    const resolved = resolveLocalReference(document, reference);
+    if (!isRecord(resolved)) break;
+    current = {
+      ...resolved,
+      ...Object.fromEntries(Object.entries(current).filter(([key]) => key !== '$ref')),
+    };
+  }
+  return current;
+}
+
+function dedupeParameters(parameters: OperationParameter[]): OperationParameter[] {
+  const byKey = new Map<string, OperationParameter>();
+  for (const parameter of parameters) {
+    if (!['path', 'query', 'header'].includes(parameter.location)) continue;
+    // Operation-level parameters come after path-level parameters and override them.
+    byKey.set(`${parameter.location}:${parameter.name}`, parameter);
+  }
+  return [...byKey.values()];
+}
+
+function dartLiteral(value: unknown, _type: string): string | undefined {
+  if (typeof value === 'string') return `'${escapeDart(value)}'`;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return undefined;
+}
+
+
+function stripOperationVerb(value: string): string {
+  const pascal = toPascalCase(value);
+  return pascal.replace(/^(Get|Fetch|List|Create|Add|Post|Put|Patch|Delete|Remove|Update|Revoke|Cancel|Check|Load)/, '') || pascal;
+}
+
+function relativeImport(from: string, to: string): string {
+  const fromParts = from.split('/').slice(0, -1);
+  const toParts = to.split('/');
+  while (fromParts.length && toParts.length && fromParts[0] === toParts[0]) {
+    fromParts.shift();
+    toParts.shift();
+  }
+  const relative = [...fromParts.map(() => '..'), ...toParts].join('/');
+  return relative.startsWith('.') ? relative : `./${relative}`;
+}
+
+function operationPathSegments(operation: OperationInput, pathParams: OperationParameter[]): string[] {
+  return operation.path.replace(/^\/+/, '').split('/').map((segment) => {
+    let value = escapeDart(segment);
+    for (const parameter of pathParams) {
+      const placeholder = escapeDart(`{${parameter.name}}`);
+      if (!value.includes(placeholder)) continue;
+      const baseType = parameter.dartType.replace(/\?$/, '');
+      const parameterValue = baseType.startsWith('List<')
+        ? `${parameter.dartName}.map((item) => item.toString()).join(',')`
+        : `${parameter.dartName}.toString()`;
+      value = value.replaceAll(placeholder, `\${${parameterValue}}`);
+    }
+    // Uri.pathSegments encodes each path segment once, avoiding both raw slashes and double encoding.
+    return `'${value}'`;
+  });
+}
+
+function operationMethod(operation: OperationInput): string {
+  return operation.httpMethod;
+}
+
+function unique(values: string[]): string[] {
+  return [...new Set(values)];
+}
+
+function escapeDart(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\$/g, '\\\$');
+}
+
+function isRecord(value: unknown): value is JsonRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asRecordArray(value: unknown): JsonRecord[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}

@@ -1,2 +1,17 @@
-یه فیچر امکان داره چند مدل داشته باشه 
-امکان داره فقط بخوایم مدل جدید بسازیم داخل یه فیچر از قبل وجود داشته یا بخوایم
+Completed in 0.4.1:
+- Reuse the manually entered Feature name to create new Features or add additional Models to existing Features.
+- Generate both Model and Entity files for each Model base name.
+- Ask for explicit confirmation before replacing existing target files.
+- Keep other Model and Entity files in the Feature untouched.
+
+Completed in 0.4.3:
+- Use named `innerData` parameters for every nested Model parser.
+- Generate explicitly typed local maps for nested object fields.
+- Update object and list parser calls to pass `innerData:`.
+- Keep the original package lockfile intact while the build script uses the configured npm registry.
+
+Completed in 0.5.0:
+- Scaffold the default Clean Architecture Feature folders and starter files for DataSource, Repository, Repository implementation, View, and Controller.
+- Generate one UseCase template per root Model, with the corresponding Entity as its direct nullable return type and no DataState wrapper.
+- Detect the project's generic UseCase base class when possible and use a configurable fallback import otherwise.
+- Preserve existing scaffold files; replace Model, Entity, and UseCase files only after explicit confirmation.

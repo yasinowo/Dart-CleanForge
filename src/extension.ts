@@ -1,13 +1,25 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { generateDartFiles } from './generator/dart_generator';
-import { toPascalCase, toSnakeCase } from './generator/naming';
+import { renderFeatureTemplates } from './templates/feature_templates';
+import { toEntityFileName, toModelFileName, toPascalCase, toSnakeCase } from './generator/naming';
 import { GeneratorOptions, ParserOptions } from './generator/types';
+import { browseOpenApi, connectOpenApi, getSavedOpenApiConnection, refreshOpenApiConnection } from './openapi/connection';
+import { generateFeatureFromOpenApi } from './openapi/feature_generation';
+import { CleanForgeSidebarProvider } from './sidebar/sidebar_provider';
 
 interface ExtensionSettings {
   featuresRoot: string;
   dataModelPath: string;
   entityPath: string;
+  dataSourcePath: string;
+  repositoryImplPath: string;
+  repositoryPath: string;
+  useCasePath: string;
+  viewPath: string;
+  controllerPath: string;
+  useCaseBaseImport: string;
+  generateFeatureStructure: boolean;
   createFoldersIfMissing: boolean;
   fallbackToGeneratedFolder: boolean;
   generatedPath: string;
@@ -37,36 +49,178 @@ interface ExtensionSettings {
   importStyle: 'relative' | 'package';
   packageName: string;
   jsonInputSource: 'auto' | 'selection' | 'clipboard' | 'prompt';
-  overwriteBehavior: 'ask' | 'overwrite' | 'skip';
   openAfterGeneration: 'ask' | 'model' | 'entity' | 'none';
   formatGeneratedFiles: boolean;
 }
 
+interface FeatureTemplateTarget {
+  key: 'dataSource' | 'repositoryImpl' | 'repository' | 'useCase' | 'view' | 'controller';
+  uri: vscode.Uri;
+  content: string;
+}
+
 interface OutputLocations {
+  featureDirectory: vscode.Uri;
   modelDirectory: vscode.Uri;
   entityDirectory: vscode.Uri;
-  workspaceRoot?: vscode.Uri;
+  dataSourceDirectory: vscode.Uri;
+  repositoryImplDirectory: vscode.Uri;
+  repositoryDirectory: vscode.Uri;
+  useCaseDirectory: vscode.Uri;
+  viewDirectory: vscode.Uri;
+  controllerDirectory: vscode.Uri;
+  workspaceRoot: vscode.Uri;
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  const sidebarProvider = new CleanForgeSidebarProvider(context);
+  const sidebarViewDisposable = vscode.window.registerWebviewViewProvider(
+    CleanForgeSidebarProvider.viewType,
+    sidebarProvider,
+    { webviewOptions: { retainContextWhenHidden: true } },
+  );
+
   const disposable = vscode.commands.registerCommand(
     'dartCleanForge.generateModelAndEntity',
     () => runGenerator(),
   );
-  context.subscriptions.push(disposable);
+  const generatorHubDisposable = vscode.commands.registerCommand(
+    'dartCleanForge.openGenerator',
+    () => openGenerator(context, sidebarProvider),
+  );
+  const openSidebarDisposable = vscode.commands.registerCommand(
+    'dartCleanForge.openSidebar',
+    () => sidebarProvider.show(),
+  );
+  const openApiDisposable = vscode.commands.registerCommand(
+    'dartCleanForge.connectOpenApi',
+    async () => {
+      const connection = await connectOpenApi(context, { openBrowserAfterConnect: false });
+      if (connection) {
+        await sidebarProvider.clearSelection();
+        await sidebarProvider.show();
+      }
+    },
+  );
+  const refreshOpenApiDisposable = vscode.commands.registerCommand(
+    'dartCleanForge.refreshOpenApi',
+    async () => {
+      const connection = await refreshOpenApiConnection(context);
+      if (connection) await sidebarProvider.reconcileSelection(connection);
+    },
+  );
+  const browseOpenApiDisposable = vscode.commands.registerCommand(
+    'dartCleanForge.browseOpenApi',
+    () => browseOpenApi(context),
+  );
+  const generateFeatureFromOpenApiDisposable = vscode.commands.registerCommand(
+    'dartCleanForge.generateFeatureFromOpenApi',
+    async () => {
+      await generateFeatureFromOpenApi(context);
+      sidebarProvider.refresh();
+    },
+  );
+  const configurationDisposable = vscode.workspace.onDidChangeConfiguration((event) => {
+    if (event.affectsConfiguration('dartCleanForge')) sidebarProvider.refresh();
+  });
+
+  context.subscriptions.push(
+    sidebarViewDisposable,
+    disposable,
+    generatorHubDisposable,
+    openSidebarDisposable,
+    openApiDisposable,
+    refreshOpenApiDisposable,
+    browseOpenApiDisposable,
+    generateFeatureFromOpenApiDisposable,
+    configurationDisposable,
+  );
 }
 
 export function deactivate(): void {}
+
+/** Keep the JSON workflow intact while providing one clear entry point for all sources. */
+async function openGenerator(
+  context: vscode.ExtensionContext,
+  sidebarProvider?: CleanForgeSidebarProvider,
+): Promise<void> {
+  const savedConnection = getSavedOpenApiConnection(context);
+  const options: Array<vscode.QuickPickItem & { action: 'json' | 'browse' | 'generateApi' | 'connect' }> = [
+    {
+      label: '$(braces) Generate from JSON value',
+      description: 'Classic workflow — selected JSON, clipboard, or paste',
+      action: 'json',
+    },
+  ];
+
+  if (savedConnection) {
+    options.push({
+      label: '$(wand) Generate Feature from selected APIs',
+      description: 'Select multiple endpoints and generate a Feature without overwriting manual code',
+      action: 'generateApi',
+    });
+    options.push({
+      label: '$(database) Browse connected APIs & Models',
+      description: `${savedConnection.summary.operationCount} endpoints · ${savedConnection.summary.schemaCount} schemas · ${savedConnection.summary.title}`,
+      action: 'browse',
+    });
+  }
+
+  options.push({
+    label: '$(plug) Connect / replace Swagger or OpenAPI',
+    description: savedConnection
+      ? 'Import a different specification or update the current connection'
+      : 'Connect a URL or local JSON / YAML specification',
+    action: 'connect',
+  });
+
+  const selected = await vscode.window.showQuickPick(options, {
+    title: 'Dart CleanForge — Generator Hub',
+    placeHolder: 'Choose how you want to provide the model structure',
+    ignoreFocusOut: true,
+  });
+
+  if (!selected) {
+    return;
+  }
+
+  switch (selected.action) {
+    case 'json':
+      await runGenerator();
+      break;
+    case 'browse':
+      await browseOpenApi(context);
+      break;
+    case 'generateApi':
+      await generateFeatureFromOpenApi(context);
+      sidebarProvider?.refresh();
+      break;
+    case 'connect': {
+      const connection = await connectOpenApi(context, { openBrowserAfterConnect: false });
+      if (connection) {
+        await sidebarProvider?.clearSelection();
+        await sidebarProvider?.show();
+      }
+      break;
+    }
+  }
+}
 
 async function runGenerator(): Promise<void> {
   try {
     const settings = readSettings();
     const workspaceFolder = await chooseWorkspaceFolder();
+    if (!workspaceFolder) {
+      if (!(vscode.workspace.workspaceFolders?.length)) {
+        throw new Error('Open your Flutter project folder in VS Code before generating files.');
+      }
+      return;
+    }
 
     const featureInput = await vscode.window.showInputBox({
-      title: 'Dart CleanForge — Feature',
-      prompt: 'Feature folder name, for example feature_app_config',
-      placeHolder: 'feature_app_config',
+      title: 'Dart CleanForge — Step 1 of 3: Feature',
+      prompt: 'Choose an existing Feature or enter a new name, for example auth',
+      placeHolder: 'auth',
       ignoreFocusOut: true,
       validateInput: validateRequiredName,
     });
@@ -76,9 +230,9 @@ async function runGenerator(): Promise<void> {
     const featureName = toSnakeCase(featureInput);
 
     const rootInput = await vscode.window.showInputBox({
-      title: 'Dart CleanForge — Root class',
-      prompt: 'Root class name, for example AppConfig',
-      placeHolder: 'AppConfig',
+      title: 'Dart CleanForge — Step 2 of 3: Model name',
+      prompt: 'Base name for the generated Model and Entity, without suffixes',
+      placeHolder: 'Login',
       ignoreFocusOut: true,
       validateInput: validateRequiredName,
     });
@@ -93,13 +247,8 @@ async function runGenerator(): Promise<void> {
     }
 
     const output = await resolveOutputLocations(workspaceFolder, featureName, settings);
-    const fileBaseName = toSnakeCase(rootClassName);
-    const modelUri = vscode.Uri.joinPath(output.modelDirectory, `${fileBaseName}_model.dart`);
-    const entityUri = vscode.Uri.joinPath(output.entityDirectory, `${fileBaseName}_entity.dart`);
-
-    if (!(await confirmOverwrite([modelUri, entityUri], settings.overwriteBehavior))) {
-      return;
-    }
+    const modelUri = vscode.Uri.joinPath(output.modelDirectory, toModelFileName(rootClassName));
+    const entityUri = vscode.Uri.joinPath(output.entityDirectory, toEntityFileName(rootClassName));
 
     const entityImport = await resolveProjectImport(
       modelUri,
@@ -107,7 +256,7 @@ async function runGenerator(): Promise<void> {
       output.workspaceRoot,
       settings,
     );
-    const dataConverterImport = settings.useDataDataWrapper
+    const dataConverterImport = settings.rootParserMode === 'stringResponse' && settings.useDataDataWrapper
       ? await resolveDataConverterImport(modelUri, output.workspaceRoot, settings)
       : undefined;
 
@@ -119,9 +268,7 @@ async function runGenerator(): Promise<void> {
       fieldNameOverrides: settings.fieldNameOverrides,
       classNameOverrides: settings.classNameOverrides,
       emptyListItemType: settings.emptyListItemType,
-      sampleJsonMode: settings.sampleJsonMode === 'dataData' && !settings.useDataDataWrapper
-        ? 'root'
-        : settings.sampleJsonMode,
+      sampleJsonMode: settings.sampleJsonMode,
       sampleJsonPath: settings.sampleJsonPath,
       inferDateTime: settings.inferDateTime,
       rootArrayFieldName: settings.rootArrayFieldName,
@@ -143,17 +290,77 @@ async function runGenerator(): Promise<void> {
 
     const generated = generateDartFiles(jsonText, rootClassName, parserOptions, generatorOptions);
 
-    await vscode.workspace.fs.createDirectory(output.modelDirectory);
-    await vscode.workspace.fs.createDirectory(output.entityDirectory);
+    const useCaseUri = vscode.Uri.joinPath(
+      output.useCaseDirectory,
+      `${featureName}_${toSnakeCase(rootClassName)}_usecase.dart`,
+    );
+    const replaceableTargets = settings.generateFeatureStructure
+      ? [modelUri, entityUri, useCaseUri]
+      : [modelUri, entityUri];
+
+    if (!(await confirmOverwrite(replaceableTargets))) {
+      return;
+    }
+
+    const featureTemplateTargets = settings.generateFeatureStructure
+      ? await buildFeatureTemplateTargets(
+          output,
+          featureName,
+          rootClassName,
+          settings,
+        )
+      : [];
+
+    const directoriesToCreate = [
+      output.modelDirectory,
+      output.entityDirectory,
+      ...(settings.generateFeatureStructure
+        ? [
+            output.dataSourceDirectory,
+            output.repositoryImplDirectory,
+            output.repositoryDirectory,
+            output.useCaseDirectory,
+            output.viewDirectory,
+            output.controllerDirectory,
+          ]
+        : []),
+    ];
+    for (const directory of directoriesToCreate) {
+      await vscode.workspace.fs.createDirectory(directory);
+    }
+
     await vscode.workspace.fs.writeFile(modelUri, Buffer.from(generated.model, 'utf8'));
     await vscode.workspace.fs.writeFile(entityUri, Buffer.from(generated.entity, 'utf8'));
 
-    if (settings.formatGeneratedFiles) {
-      await formatGeneratedFile(entityUri);
-      await formatGeneratedFile(modelUri);
+    const createdTemplateUris: vscode.Uri[] = [];
+    for (const target of featureTemplateTargets) {
+      const targetExists = await uriExists(target.uri);
+      if (targetExists && target.key !== 'useCase') {
+        const stat = await vscode.workspace.fs.stat(target.uri);
+        if ((stat.type & vscode.FileType.Directory) !== 0) {
+          throw new Error(`Cannot create a template because a directory already exists at: ${target.uri.fsPath}`);
+        }
+        continue;
+      }
+
+      await vscode.workspace.fs.writeFile(target.uri, Buffer.from(target.content, 'utf8'));
+      createdTemplateUris.push(target.uri);
     }
 
-    await handleGeneratedFiles(modelUri, entityUri, settings.openAfterGeneration);
+    if (settings.formatGeneratedFiles) {
+      const filesToFormat = [entityUri, modelUri, ...createdTemplateUris];
+      for (const uri of filesToFormat) {
+        await formatGeneratedFile(uri);
+      }
+    }
+
+    await handleGeneratedFiles(
+      modelUri,
+      entityUri,
+      settings.openAfterGeneration,
+      settings.generateFeatureStructure,
+      createdTemplateUris.length,
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     await vscode.window.showErrorMessage(`Dart CleanForge: ${message}`);
@@ -166,16 +373,24 @@ function readSettings(): ExtensionSettings {
     featuresRoot: config.get('featuresRoot', 'lib/features'),
     dataModelPath: config.get('dataModelPath', 'data/model'),
     entityPath: config.get('entityPath', 'domain/entities'),
+    dataSourcePath: config.get('dataSourcePath', 'data/datasources'),
+    repositoryImplPath: config.get('repositoryImplPath', 'data/repositories_impl'),
+    repositoryPath: config.get('repositoryPath', 'domain/repositories'),
+    useCasePath: config.get('useCasePath', 'domain/usecases'),
+    viewPath: config.get('viewPath', 'presentation/view'),
+    controllerPath: config.get('controllerPath', 'presentation/controller'),
+    useCaseBaseImport: config.get('useCaseBaseImport', '../../../../core/usecase/usecase.dart'),
+    generateFeatureStructure: config.get('generateFeatureStructure', true),
     createFoldersIfMissing: config.get('createFoldersIfMissing', true),
     fallbackToGeneratedFolder: config.get('fallbackToGeneratedFolder', true),
     generatedPath: config.get('generatedPath', 'generated'),
     modelSuffix: config.get('modelSuffix', 'Model'),
     entitySuffix: config.get('entitySuffix', 'Entity'),
-    useDataDataWrapper: config.get('useDataDataWrapper', true),
+    useDataDataWrapper: config.get('useDataDataWrapper', false),
     dataWrapperFunction: config.get('dataWrapperFunction', 'dataData'),
     dataConverterPath: config.get('dataConverterPath', 'lib/core/utils/data_converter.dart'),
     dataConverterImport: config.get('dataConverterImport', '../../../../core/utils/data_converter.dart'),
-    rootParserMode: config.get('rootParserMode', 'stringResponse'),
+    rootParserMode: config.get('rootParserMode', 'map'),
     sampleJsonMode: config.get('sampleJsonMode', 'dataData'),
     sampleJsonPath: config.get('sampleJsonPath', 'data'),
     nullableByDefault: config.get('nullableByDefault', false),
@@ -195,7 +410,6 @@ function readSettings(): ExtensionSettings {
     importStyle: config.get('importStyle', 'relative'),
     packageName: config.get('packageName', ''),
     jsonInputSource: config.get('jsonInputSource', 'auto'),
-    overwriteBehavior: config.get('overwriteBehavior', 'ask'),
     openAfterGeneration: config.get('openAfterGeneration', 'ask'),
     formatGeneratedFiles: config.get('formatGeneratedFiles', true),
   };
@@ -249,61 +463,176 @@ async function getJsonInput(
   }
 
   return vscode.window.showInputBox({
-    title: 'Dart CleanForge — JSON',
+    title: 'Dart CleanForge — Step 3 of 3: JSON value',
     prompt: 'Paste a JSON object or array. Trailing commas before } or ] are accepted.',
     placeHolder: '{"data": {"isActive": false}}',
     ignoreFocusOut: true,
-    validateInput: (value) => value.trim() ? undefined : 'JSON is required.',
+    validateInput: (value: string) => value.trim() ? undefined : 'JSON is required.',
   });
 }
 
 async function resolveOutputLocations(
-  workspaceFolder: vscode.WorkspaceFolder | undefined,
+  workspaceFolder: vscode.WorkspaceFolder,
   featureName: string,
   settings: ExtensionSettings,
 ): Promise<OutputLocations> {
-  if (!workspaceFolder) {
-    const currentDirectory = currentFileDirectory();
-    if (!currentDirectory) {
-      throw new Error('Open a workspace or a saved file before generating Dart files.');
-    }
-    return { modelDirectory: currentDirectory, entityDirectory: currentDirectory };
-  }
-
   const featureDirectory = joinConfiguredPath(
     workspaceFolder.uri,
     settings.featuresRoot,
     featureName,
   );
-  const modelDirectory = joinConfiguredPath(featureDirectory, settings.dataModelPath);
-  const entityDirectory = joinConfiguredPath(featureDirectory, settings.entityPath);
+  const configuredModelDirectory = joinConfiguredPath(featureDirectory, settings.dataModelPath);
+  const configuredEntityDirectory = joinConfiguredPath(featureDirectory, settings.entityPath);
 
-  const modelExists = await uriExists(modelDirectory);
-  const entityExists = await uriExists(entityDirectory);
+  const modelExists = await uriExists(configuredModelDirectory);
+  const entityExists = await uriExists(configuredEntityDirectory);
 
-  if ((modelExists && entityExists) || settings.createFoldersIfMissing) {
-    return { modelDirectory, entityDirectory, workspaceRoot: workspaceFolder.uri };
+  let modelDirectory = configuredModelDirectory;
+  let entityDirectory = configuredEntityDirectory;
+  if (!((modelExists && entityExists) || settings.createFoldersIfMissing)) {
+    if (settings.fallbackToGeneratedFolder) {
+      const generatedDirectory = joinConfiguredPath(featureDirectory, settings.generatedPath);
+      modelDirectory = generatedDirectory;
+      entityDirectory = generatedDirectory;
+    } else {
+      throw new Error(
+        'The configured Model and Entity folders do not exist. Enable createFoldersIfMissing or fallbackToGeneratedFolder, or update the Dart CleanForge folder settings.',
+      );
+    }
   }
 
-  if (settings.fallbackToGeneratedFolder) {
-    const generatedDirectory = joinConfiguredPath(featureDirectory, settings.generatedPath);
-    return {
-      modelDirectory: generatedDirectory,
-      entityDirectory: generatedDirectory,
-      workspaceRoot: workspaceFolder.uri,
-    };
+  const dataSourceDirectory = joinConfiguredPath(featureDirectory, settings.dataSourcePath);
+  const repositoryImplDirectory = joinConfiguredPath(featureDirectory, settings.repositoryImplPath);
+  const repositoryDirectory = joinConfiguredPath(featureDirectory, settings.repositoryPath);
+  const useCaseDirectory = joinConfiguredPath(featureDirectory, settings.useCasePath);
+  const viewDirectory = joinConfiguredPath(featureDirectory, settings.viewPath);
+  const controllerDirectory = joinConfiguredPath(featureDirectory, settings.controllerPath);
+
+  return {
+    featureDirectory,
+    modelDirectory,
+    entityDirectory,
+    dataSourceDirectory,
+    repositoryImplDirectory,
+    repositoryDirectory,
+    useCaseDirectory,
+    viewDirectory,
+    controllerDirectory,
+    workspaceRoot: workspaceFolder.uri,
+  };
+}
+
+async function buildFeatureTemplateTargets(
+  output: OutputLocations,
+  featureName: string,
+  modelClassName: string,
+  settings: ExtensionSettings,
+): Promise<FeatureTemplateTarget[]> {
+  const featureClassName = toPascalCase(featureName);
+  const modelFileName = toSnakeCase(modelClassName);
+  const entityClassName = `${modelClassName}${settings.entitySuffix}`;
+
+  const repositoryUri = vscode.Uri.joinPath(
+    output.repositoryDirectory,
+    `${featureName}_repository.dart`,
+  );
+  const repositoryImplUri = vscode.Uri.joinPath(
+    output.repositoryImplDirectory,
+    `${featureName}_repository_impl.dart`,
+  );
+  const useCaseUri = vscode.Uri.joinPath(
+    output.useCaseDirectory,
+    `${featureName}_${modelFileName}_usecase.dart`,
+  );
+  const entityUri = vscode.Uri.joinPath(
+    output.entityDirectory,
+    toEntityFileName(modelClassName),
+  );
+
+  const repositoryImport = await resolveProjectImport(
+    useCaseUri,
+    repositoryUri,
+    output.workspaceRoot,
+    settings,
+  );
+  const repositoryImplImport = await resolveProjectImport(
+    repositoryImplUri,
+    repositoryUri,
+    output.workspaceRoot,
+    settings,
+  );
+  const entityImport = await resolveProjectImport(
+    useCaseUri,
+    entityUri,
+    output.workspaceRoot,
+    settings,
+  );
+  const useCaseBaseImport = await resolveUseCaseBaseImport(
+    useCaseUri,
+    output.workspaceRoot,
+    settings,
+  );
+
+  const rendered = renderFeatureTemplates({
+    featureClassName,
+    modelClassName,
+    entityClassName,
+    repositoryImport,
+    repositoryImplImport,
+    entityImport,
+    useCaseBaseImport,
+  });
+
+  const locations: Record<FeatureTemplateTarget['key'], vscode.Uri> = {
+    dataSource: vscode.Uri.joinPath(
+      output.dataSourceDirectory,
+      `${featureName}_remote_data_source.dart`,
+    ),
+    repositoryImpl: repositoryImplUri,
+    repository: repositoryUri,
+    useCase: useCaseUri,
+    view: vscode.Uri.joinPath(output.viewDirectory, `${featureName}_view.dart`),
+    controller: vscode.Uri.joinPath(
+      output.controllerDirectory,
+      `${featureName}_controller.dart`,
+    ),
+  };
+
+  return rendered.map((file) => ({
+    key: file.key,
+    uri: locations[file.key],
+    content: file.content,
+  }));
+}
+
+async function resolveUseCaseBaseImport(
+  fromFile: vscode.Uri,
+  workspaceRoot: vscode.Uri,
+  settings: ExtensionSettings,
+): Promise<string> {
+  try {
+    const candidates = await vscode.workspace.findFiles(
+      '**/*use*case*.dart',
+      '**/{build,.dart_tool,.fvm,node_modules}/**',
+      100,
+    );
+
+    for (const candidate of candidates) {
+      try {
+        const bytes = await vscode.workspace.fs.readFile(candidate);
+        const content = Buffer.from(bytes).toString('utf8');
+        if (/\bclass\s+UseCase\s*</.test(content)) {
+          return resolveProjectImport(fromFile, candidate, workspaceRoot, settings);
+        }
+      } catch {
+        // Ignore unreadable candidates and continue searching.
+      }
+    }
+  } catch {
+    // Fall back to the configured import when workspace search is unavailable.
   }
 
-  const currentDirectory = currentFileDirectory();
-  if (currentDirectory) {
-    return {
-      modelDirectory: currentDirectory,
-      entityDirectory: currentDirectory,
-      workspaceRoot: workspaceFolder.uri,
-    };
-  }
-
-  throw new Error('Configured output folders do not exist and no fallback directory is available.');
+  return normalizeImport(settings.useCaseBaseImport.trim());
 }
 
 async function resolveDataConverterImport(
@@ -371,14 +700,6 @@ function joinConfiguredPath(base: vscode.Uri, ...parts: string[]): vscode.Uri {
   return vscode.Uri.joinPath(base, ...segments);
 }
 
-function currentFileDirectory(): vscode.Uri | undefined {
-  const editor = vscode.window.activeTextEditor;
-  if (!editor || editor.document.isUntitled) {
-    return undefined;
-  }
-  return editor.document.uri.with({ path: path.posix.dirname(editor.document.uri.path) });
-}
-
 async function uriExists(uri: vscode.Uri): Promise<boolean> {
   try {
     await vscode.workspace.fs.stat(uri);
@@ -388,41 +709,53 @@ async function uriExists(uri: vscode.Uri): Promise<boolean> {
   }
 }
 
-async function confirmOverwrite(
-  uris: vscode.Uri[],
-  behavior: ExtensionSettings['overwriteBehavior'],
-): Promise<boolean> {
+async function confirmOverwrite(uris: vscode.Uri[]): Promise<boolean> {
   const existing: vscode.Uri[] = [];
   for (const uri of uris) {
-    if (await uriExists(uri)) {
-      existing.push(uri);
+    let stat: vscode.FileStat;
+    try {
+      stat = await vscode.workspace.fs.stat(uri);
+    } catch {
+      // A missing target file is expected for a new Model, Entity, or UseCase.
+      continue;
     }
+
+    if ((stat.type & vscode.FileType.Directory) !== 0) {
+      throw new Error(`Cannot generate a file because a directory already exists at: ${uri.fsPath}`);
+    }
+    existing.push(uri);
   }
-  if (existing.length === 0 || behavior === 'overwrite') {
+
+  if (existing.length === 0) {
     return true;
   }
 
-  const names = existing.map((uri) => path.posix.basename(uri.path)).join(', ');
-  if (behavior === 'skip') {
-    await vscode.window.showInformationMessage(
-      `Dart CleanForge skipped generation because ${names} already ${existing.length === 1 ? 'exists' : 'exist'}.`,
-    );
-    return false;
-  }
-
+  const fileList = existing
+    .map((uri) => `• ${vscode.workspace.asRelativePath(uri, false)}`)
+    .join('\n');
   const answer = await vscode.window.showWarningMessage(
-    `${names} already ${existing.length === 1 ? 'exists' : 'exist'}. Overwrite?`,
-    { modal: true },
-    'Overwrite',
+    'One or more Model, Entity, or UseCase files already exist. Replace them?',
+    {
+      modal: true,
+      detail: `The listed Model, Entity, or UseCase file(s) will be completely replaced. Existing DataSource, Repository, View, and Controller templates are preserved; missing templates are created.\n\n${fileList}`, 
+    },
+    'Replace files',
+    'Cancel',
   );
-  return answer === 'Overwrite';
+
+  return answer === 'Replace files';
 }
 
 async function handleGeneratedFiles(
   modelUri: vscode.Uri,
   entityUri: vscode.Uri,
   behavior: ExtensionSettings['openAfterGeneration'],
+  featureStructureGenerated: boolean,
+  createdTemplateCount: number,
 ): Promise<void> {
+  const structureSummary = featureStructureGenerated
+    ? ` Feature templates created: ${createdTemplateCount}. Existing scaffold files were preserved.`
+    : '';
   if (behavior === 'model') {
     await openFile(modelUri);
     return;
@@ -433,13 +766,13 @@ async function handleGeneratedFiles(
   }
   if (behavior === 'none') {
     await vscode.window.showInformationMessage(
-      `Generated ${path.posix.basename(modelUri.path)} and ${path.posix.basename(entityUri.path)}.`,
+      `Generated ${path.posix.basename(modelUri.path)} and ${path.posix.basename(entityUri.path)}.${structureSummary}`,
     );
     return;
   }
 
   const action = await vscode.window.showInformationMessage(
-    `Generated ${path.posix.basename(modelUri.path)} and ${path.posix.basename(entityUri.path)}.`,
+    `Generated ${path.posix.basename(modelUri.path)} and ${path.posix.basename(entityUri.path)}.${structureSummary}`,
     'Open Model',
     'Open Entity',
   );
@@ -482,5 +815,11 @@ function looksLikeJson(value: string): boolean {
 }
 
 function validateRequiredName(value: string): string | undefined {
-  return value.trim() ? undefined : 'This value is required.';
+  if (!value.trim()) {
+    return 'This value is required.';
+  }
+  if (!/[A-Za-z0-9]/.test(value)) {
+    return 'Enter at least one letter or number.';
+  }
+  return undefined;
 }

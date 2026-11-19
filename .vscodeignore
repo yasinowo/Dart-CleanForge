@@ -10,3 +10,7 @@ out/test/**
 
 .github/**
 *.vsix
+
+# Local build output and helper script
+dist/**
+build.ps1
