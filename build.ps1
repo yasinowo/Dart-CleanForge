@@ -95,7 +95,7 @@ try {
         }
     }
 
-    Invoke-Npm -Arguments @('run', 'compile') -Step 'Compiling TypeScript'
+    Invoke-Npm -Arguments @('test') -Step 'Compiling and running generator + activation tests'
 
     $distPath = Join-Path $projectRoot 'dist'
     New-Item -ItemType Directory -Path $distPath -Force | Out-Null

@@ -4,6 +4,7 @@ import { GeneratorOptions, ParsedSchema, PrimitiveDartType } from '../generator/
 import { toCamelCase, toPascalCase, toSnakeCase } from '../generator/naming';
 import { OpenApiDocument, OpenApiOperationSummary } from './openapi';
 import { parseOpenApiResponseSchema, resolveLocalReference, resolveOpenApiSchema } from './openapi_schema_parser';
+import { ApiEndpointsPatch } from './api_endpoints_merge';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -12,17 +13,22 @@ export interface FeatureGeneratorOptions {
   modelSuffix?: string;
   entitySuffix?: string;
   useCaseBaseImport?: string;
+  apiEndpointsPath?: string;
+  apiEndpointPrefix?: string;
+  responseEnvelopeIgnoreFields?: string[];
 }
 
 export interface GeneratedFeatureFile {
   relativePath: string;
   content: string;
-  strategy: 'managed' | 'classMembers' | 'methodBody';
+  strategy: 'managed' | 'classMembers' | 'methodBody' | 'apiEndpoints';
+  base?: 'feature' | 'workspace';
   className?: string;
   methodName?: string;
   imports?: string[];
   members?: string[];
   statements?: string[];
+  apiEndpointsPatch?: ApiEndpointsPatch;
 }
 
 export interface FeatureGenerationPlan {
@@ -44,6 +50,7 @@ interface OperationInput {
   needToken?: boolean;
   response: OperationResponse;
   useParamsClass: boolean;
+  endpointMemberName: string;
 }
 
 interface OperationParameter {
@@ -90,6 +97,9 @@ export function generateOpenApiFeature(
   const modelSuffix = options.modelSuffix ?? 'Model';
   const entitySuffix = options.entitySuffix ?? 'Entity';
   const useCaseBaseImport = options.useCaseBaseImport ?? '../../../../core/resources/data_state.dart';
+  const apiEndpointsPath = options.apiEndpointsPath ?? 'lib/app/api_network/api_endpoints.dart';
+  const apiEndpointPrefix = options.apiEndpointPrefix ?? '\$_v1';
+  const responseEnvelopeIgnoreFields = options.responseEnvelopeIgnoreFields ?? ['isSuccess', 'statusCode', 'code', 'message', 'totalRecord'];
   const warnings: string[] = [];
   const modelNameRegistry = new Map<string, string>();
   const operations = selectedOperations.map((summary) => buildOperation(
@@ -100,10 +110,11 @@ export function generateOpenApiFeature(
     entitySuffix,
     warnings,
     modelNameRegistry,
+    responseEnvelopeIgnoreFields,
   ));
   assertUniqueOperations(operations, featureName);
 
-  const providerMembers = operations.map((operation) => renderProviderMethod(operation));
+  const providerMembers = operations.map((operation) => renderProviderMethod(operation, featureName));
   const repositoryMembers = operations.map((operation) => renderRepositoryMethod(operation));
   const repositoryImplMembers = operations.map((operation) => renderRepositoryImplMethod(operation, featureName));
   const useCaseFiles: GeneratedFeatureFile[] = [];
@@ -186,10 +197,14 @@ export function generateOpenApiFeature(
     bindingRegistrations.push(useCase.registration);
   }
 
+  const providerParamImports = unique(operations.filter((operation) => operation.useParamsClass)
+    .map((operation) => `import '${relativeImport(`data/datasources/${featureName}_api_provider.dart`, `param/${toSnakeCase(operationParamsBaseName(operation))}_param.dart`)}';`)).sort();
   const providerImports = [
     "import '../../../../app/api_network/api_client.dart';",
+    "import '../../../../app/api_network/api_endpoints.dart';",
     "import '../../../../app/api_network/cancelable_api_requester.dart';",
     "import '../../../../app/api_network/classes/cresponse.dart';",
+    ...providerParamImports,
   ];
   const entityImports = unique(operations.flatMap((operation) => operation.response.kind === 'model'
     ? [`import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `domain/entities/${toSnakeCase(operation.response.modelBaseName ?? '')}_entity.dart`)}';`]
@@ -228,7 +243,24 @@ export function generateOpenApiFeature(
   const bindingUseCaseImports = bindingFile.imports;
   const bindingUseCaseStatements = bindingFile.statements;
 
+  const apiEndpointsPatch: ApiEndpointsPatch = {
+    relativePath: apiEndpointsPath,
+    rootClassName: 'ApiEndpoints',
+    featureClassName,
+    accessorName: toCamelCase(featureName),
+    accessorDeclaration: `static const ${featureClassName} ${toCamelCase(featureName)} = ${featureClassName}();`,
+    featureConstructor: `const ${featureClassName}();`,
+    members: operations.map((operation) => renderApiEndpointMember(operation, apiEndpointPrefix)),
+  };
+
   const files: GeneratedFeatureFile[] = [
+    {
+      relativePath: apiEndpointsPath,
+      content: '',
+      strategy: 'apiEndpoints',
+      base: 'workspace',
+      apiEndpointsPatch,
+    },
     {
       relativePath: `data/datasources/${featureName}_api_provider.dart`,
       content: renderProviderFile(featureClassName, providerImports, providerMembersWithCancel),
@@ -287,6 +319,7 @@ function assertUniqueOperations(operations: OperationInput[], featureName: strin
   const names = new Map<string, OperationInput>();
   const paramsNames = new Map<string, OperationInput>();
   const requestKeys = new Map<string, OperationInput>();
+  const endpointNames = new Map<string, OperationInput>();
   for (const operation of operations) {
     if (operation.name === 'cancelPendingRequests') {
       throw new Error('The operationId "cancelPendingRequests" is reserved by the API Provider and Repository cancellation method. Rename this operationId in Swagger.');
@@ -305,6 +338,11 @@ function assertUniqueOperations(operations: OperationInput[], featureName: strin
       throw new Error(`The selected APIs generate the same CancelableApiRequester key "${operation.requestKey}". Use unique operationId values to avoid request cancellation collisions.`);
     }
     requestKeys.set(operation.requestKey, operation);
+    const endpointOwner = endpointNames.get(operation.endpointMemberName);
+    if (endpointOwner) {
+      throw new Error(`The selected APIs generate the same ApiEndpoints member "${operation.endpointMemberName}" (${endpointOwner.httpMethod.toUpperCase()} ${endpointOwner.path} and ${operation.httpMethod.toUpperCase()} ${operation.path}). Give the operations distinct operationId values.`);
+    }
+    endpointNames.set(operation.endpointMemberName, operation);
     if (operation.useParamsClass) {
       const paramsName = operationParamsBaseName(operation);
       const previous = paramsNames.get(paramsName);
@@ -343,6 +381,7 @@ function buildOperation(
   entitySuffix: string,
   warnings: string[],
   modelNameRegistry: Map<string, string>,
+  responseEnvelopeIgnoreFields: string[],
 ): OperationInput {
   const paths = isRecord(document.paths) ? document.paths : {};
   const pathItem = isRecord(paths[summary.path]) ? paths[summary.path] as JsonRecord : {};
@@ -393,11 +432,11 @@ function buildOperation(
     collectSchemaWarnings(document, parameter.schema, `${summary.method} ${summary.path} parameter "${parameter.name}"`, warnings);
   }
 
-  const requestBody = extractRequestBody(document, operation, resolvedParameters, name, warnings, summary);
+  const requestBodyParameters = extractRequestBodyParameters(document, operation, resolvedParameters, warnings, summary);
   const queryPathHeaderParameters = dedupeParameters(resolvedParameters);
   const allInputs = normalizeParameterNames([
     ...queryPathHeaderParameters,
-    ...(requestBody ? [requestBody] : []),
+    ...requestBodyParameters,
   ]);
   const normalizedRequestBody = allInputs.find((parameter) => parameter.location === 'body');
   const pathParameters = allInputs.filter((parameter) => parameter.location === 'path');
@@ -408,12 +447,13 @@ function buildOperation(
     throw new Error(`${summary.method} ${summary.path} declares path placeholder(s) without matching parameters: ${missingPathParameters.join(', ')}.`);
   }
 
-  if (normalizedRequestBody?.schema) {
-    collectSchemaWarnings(document, normalizedRequestBody.schema, `${summary.method} ${summary.path} request body`, warnings);
+  for (const bodyParameter of allInputs.filter((parameter) => parameter.location === 'body' || parameter.location === 'bodyField')) {
+    if (bodyParameter.schema) collectSchemaWarnings(document, bodyParameter.schema, `${summary.method} ${summary.path} request body`, warnings);
   }
   const responseSchema = extractResponseSchema(document, operation, warnings, summary);
-  if (responseSchema) {
-    collectSchemaWarnings(document, responseSchema, `${summary.method} ${summary.path} response`, warnings);
+  const responseWarningSchema = responsePayloadSchema(document, responseSchema, responseEnvelopeIgnoreFields);
+  if (responseWarningSchema) {
+    collectSchemaWarnings(document, responseWarningSchema, `${summary.method} ${summary.path} response`, warnings);
   }
   const response = buildResponse(
     document,
@@ -425,6 +465,7 @@ function buildOperation(
     warnings,
     summary,
     modelNameRegistry,
+    responseEnvelopeIgnoreFields,
   );
 
   const hasOperationSecurity = Array.isArray(operation.security);
@@ -434,10 +475,6 @@ function buildOperation(
     : hasGlobalSecurity
       ? document.security as unknown[]
       : undefined;
-  if (operationSecurity && operationSecurity.length > 0) {
-    warnings.push(`${summary.method} ${summary.path}: the OpenAPI security requirement is not mapped to an authentication scheme; the API client's default authentication behaviour will be used.`);
-  }
-
   const paramsBaseName = buildParamsBaseName(featureName, name);
   return {
     name,
@@ -450,7 +487,8 @@ function buildOperation(
     parameters: allInputs,
     ...(normalizedRequestBody ? { requestBody: normalizedRequestBody } : {}),
     response,
-    useParamsClass: allInputs.length > 1 || allInputs.some((parameter) => !parameter.required),
+    useParamsClass: requestBodyParameters.length > 0 || allInputs.length > 1 || allInputs.some((parameter) => !parameter.required),
+    endpointMemberName: buildEndpointMemberName(name, featureName, pathParameters),
   };
 }
 
@@ -493,14 +531,13 @@ function resolveParameter(document: OpenApiDocument, raw: JsonRecord): Operation
   };
 }
 
-function extractRequestBody(
+function extractRequestBodyParameters(
   document: OpenApiDocument,
   operation: JsonRecord,
   parameters: OperationParameter[],
-  operationName: string,
   warnings: string[],
   summary: OpenApiOperationSummary,
-): OperationParameter | undefined {
+): OperationParameter[] {
   const swaggerBody = parameters.find((parameter) => parameter.location === 'body');
   if (swaggerBody) {
     const consumes = Array.isArray(operation.consumes)
@@ -508,24 +545,16 @@ function extractRequestBody(
       : Array.isArray(document.consumes)
         ? document.consumes.find((item): item is string => typeof item === 'string')
         : undefined;
-    return createRequestBodyParameter(
-      document,
-      swaggerBody.schema,
-      swaggerBody.required,
-      operationName,
-      consumes,
-      warnings,
-      summary,
-    );
+    return createRequestBodyParameters(document, swaggerBody.schema, swaggerBody.required, consumes, warnings, summary);
   }
 
-  if (!isRecord(operation.requestBody)) return undefined;
+  if (!isRecord(operation.requestBody)) return [];
   const requestBody = typeof operation.requestBody.$ref === 'string'
     ? resolveLocalReference(document, operation.requestBody.$ref)
     : operation.requestBody;
   if (!isRecord(requestBody)) {
-    warnings.push(`${summary.method} ${summary.path}: request body reference could not be resolved; generated an untyped Map body.`);
-    return createRequestBodyParameter(document, undefined, true, operationName, undefined, warnings, summary);
+    warnings.push(`${summary.method} ${summary.path}: request body reference could not be resolved; generated an untyped body parameter.`);
+    return createRequestBodyParameters(document, undefined, true, undefined, warnings, summary);
   }
 
   const content = isRecord(requestBody.content) ? requestBody.content : {};
@@ -533,98 +562,97 @@ function extractRequestBody(
   const media = mediaType ? content[mediaType] : undefined;
   const schema = isRecord(media) && isRecord(media.schema) ? media.schema : undefined;
   if (!schema) {
-    warnings.push(`${summary.method} ${summary.path}: request body has no supported schema; generated an untyped Map body.`);
+    warnings.push(`${summary.method} ${summary.path}: request body has no supported schema; generated an untyped body parameter.`);
   }
-  return createRequestBodyParameter(
+  return createRequestBodyParameters(
     document,
     schema,
     requestBody.required !== false,
-    operationName,
     mediaType,
     warnings,
     summary,
   );
 }
 
-function createRequestBodyParameter(
+function createRequestBodyParameters(
   document: OpenApiDocument,
   schema: unknown,
-  required: boolean,
-  operationName: string,
+  requestBodyRequired: boolean,
   contentType: string | undefined,
   warnings: string[],
   summary: OpenApiOperationSummary,
-): OperationParameter {
+): OperationParameter[] {
   if (contentType && !contentType.toLowerCase().includes('json')) {
-    warnings.push(`${summary.method} ${summary.path}: request content type "${contentType}" is not JSON; generated data serialization may need manual adjustment.`);
+    warnings.push(`${summary.method} ${summary.path}: request content type "${contentType}" is not JSON; generated body serialization may need manual adjustment.`);
   }
 
   const resolved = resolveSchemaDeep(document, schema);
-  const rootType = isRecord(resolved) ? schemaType(resolved) : undefined;
-  const bodyNullable = isRecord(resolved) && isSchemaNullable(resolved);
   if (isRecord(schema) && typeof schema.$ref === 'string' && isRecord(resolved) && resolved.$ref === schema.$ref) {
     warnings.push(`${summary.method} ${summary.path}: request body schema reference "${schema.$ref}" could not be resolved locally.`);
   }
-  const isRootMap = rootType === 'object'
-    && isRecord(resolved)
-    && !hasSchemaProperties(resolved)
-    && resolved.additionalProperties !== undefined;
-  const bodyModelClassName = `${toPascalCase(operationName)}Body`;
-  const parsedSchema = schema && !isRootMap && rootType !== 'union'
-    ? parseOpenApiResponseSchema(document, schema, bodyModelClassName)
-    : undefined;
 
-  if (parsedSchema) {
-    const providerBaseType = parsedSchema.rootKind === 'array' ? 'List<dynamic>' : 'Map<String, dynamic>';
-    return {
-      name: 'body',
-      dartName: 'body',
-      location: 'body',
-      dartType: `${bodyModelClassName}${required && !bodyNullable ? '' : '?'}`,
-      providerDartType: `${providerBaseType}${required && !bodyNullable ? '' : '?'}`,
-      required,
-      schema,
-      bodyModelClassName,
-      bodyModelPath: `param/${toSnakeCase(bodyModelClassName)}.dart`,
-      bodyModelSchema: parsedSchema,
-      contentType,
-    };
+  if (isRecord(resolved) && schemaType(resolved) === 'object' && hasSchemaProperties(resolved)) {
+    const properties = isRecord(resolved.properties) ? resolved.properties : {};
+    const requiredFields = new Set(
+      Array.isArray(resolved.required)
+        ? resolved.required.filter((value): value is string => typeof value === 'string')
+        : [],
+    );
+    return Object.entries(properties).map(([jsonKey, propertySchema]) => {
+      const property = resolveSchemaDeep(document, propertySchema);
+      const propertyRequired = requestBodyRequired && requiredFields.has(jsonKey);
+      const propertyNullable = isRecord(property) && isSchemaNullable(property);
+      const baseType = requestBodyFieldDartType(property, document);
+      const dartType = propertyRequired && !propertyNullable ? baseType : nullableType(baseType, property);
+      return {
+        name: jsonKey,
+        dartName: toCamelCase(jsonKey),
+        location: 'bodyField',
+        dartType,
+        required: propertyRequired,
+        schema: property,
+        contentType,
+      };
+    });
   }
 
-  if (!schema) {
-    return {
-      name: 'body',
-      dartName: 'body',
-      location: 'body',
-      dartType: required && !bodyNullable ? 'Map<String, dynamic>' : 'Map<String, dynamic>?',
-      providerDartType: required && !bodyNullable ? 'Map<String, dynamic>' : 'Map<String, dynamic>?',
-      required,
-      contentType,
-    };
+  if (isRecord(resolved) && (Array.isArray(resolved.oneOf) || Array.isArray(resolved.anyOf) || schemaType(resolved) === 'union')) {
+    warnings.push(`${summary.method} ${summary.path}: request body uses a union/oneOf/anyOf schema and is exposed as dynamic.`);
   }
 
-  if (rootType === 'union') {
-    warnings.push(`${summary.method} ${summary.path}: request body uses a multi-type JSON Schema union; generated it as dynamic.`);
-  } else if (isRecord(resolved) && (Array.isArray(resolved.oneOf) || Array.isArray(resolved.anyOf))) {
-    warnings.push(`${summary.method} ${summary.path}: request body uses oneOf/anyOf; generated it as dynamic and requires manual serialization review.`);
-  } else if (isRootMap) {
-    warnings.push(`${summary.method} ${summary.path}: map request body is kept as Map<String, dynamic>; map value constraints are not represented in a dedicated DTO.`);
-  } else if (rootType === 'object') {
-    warnings.push(`${summary.method} ${summary.path}: request body object could not be converted to a typed DTO; kept as Map<String, dynamic>.`);
-  }
-
-  const dartType = openApiDartType(resolved, document);
-  const nullableDartType = required && !bodyNullable ? dartType : nullableType(dartType, resolved);
-  return {
+  const bodyNullable = isRecord(resolved) && isSchemaNullable(resolved);
+  const baseType = schema ? requestBodyFieldDartType(resolved, document) : 'Map<String, dynamic>';
+  return [{
     name: 'body',
     dartName: 'body',
     location: 'body',
-    dartType: nullableDartType,
-    providerDartType: nullableDartType,
-    required,
-    schema,
+    dartType: requestBodyRequired && !bodyNullable ? baseType : nullableType(baseType, resolved),
+    required: requestBodyRequired,
+    schema: resolved,
     contentType,
-  };
+  }];
+}
+
+function requestBodyFieldDartType(schema: unknown, document: OpenApiDocument): string {
+  const resolved = resolveSchemaDeep(document, schema);
+  if (!isRecord(resolved)) return 'dynamic';
+  const type = schemaType(resolved);
+  if (type === 'array') {
+    const itemSchema = resolveSchemaDeep(document, resolved.items);
+    const itemType = requestBodyFieldDartType(itemSchema, document);
+    const nullableItem = isRecord(itemSchema) && isSchemaNullable(itemSchema) && itemType !== 'dynamic' ? '?' : '';
+    return `List<${itemType}${nullableItem}>`;
+  }
+  if (type === 'object') {
+    if (!hasSchemaProperties(resolved) && isRecord(resolved.additionalProperties)) {
+      const valueSchema = resolveSchemaDeep(document, resolved.additionalProperties);
+      const valueType = requestBodyFieldDartType(valueSchema, document);
+      const nullableValue = isRecord(valueSchema) && isSchemaNullable(valueSchema) && valueType !== 'dynamic' ? '?' : '';
+      return `Map<String, ${valueType}${nullableValue}>`;
+    }
+    return 'Map<String, dynamic>';
+  }
+  return openApiDartType(resolved, document);
 }
 
 function extractResponseSchema(
@@ -717,9 +745,6 @@ function collectSchemaWarnings(
     if (Array.isArray(value.type) && value.type.filter((item) => item !== 'null' && typeof item === 'string').length > 1) {
       add(`${context}: multi-type JSON Schema union at ${path} is represented as dynamic.`);
     }
-    if (Array.isArray(value.enum) && value.enum.length > 0) {
-      add(`${context}: enum constraint at ${path} is represented by its primitive Dart type; allowed values are not enforced.`);
-    }
     if (hasSchemaProperties(value) && value.additionalProperties !== undefined && value.additionalProperties !== false) {
       add(`${context}: additionalProperties alongside declared properties at ${path} is not emitted as a separate map field.`);
     }
@@ -751,6 +776,30 @@ function collectSchemaWarnings(
   visit(schema, '$', 0);
 }
 
+function responsePayloadSchema(
+  document: OpenApiDocument,
+  schema: unknown,
+  ignoredFields: string[],
+): unknown {
+  const resolved = resolveOpenApiSchema(document, schema) ?? resolveSchemaDeep(document, schema);
+  if (!isRecord(resolved) || !isRecord(resolved.properties)) return schema;
+  const properties = resolved.properties;
+  if (isRecord(properties.data)) return properties.data;
+
+  const ignored = new Set(ignoredFields);
+  const filteredEntries = Object.entries(properties).filter(([name]) => !ignored.has(name));
+  if (filteredEntries.length === Object.keys(properties).length || filteredEntries.length === 0) return schema;
+
+  const required = Array.isArray(resolved.required)
+    ? resolved.required.filter((name): name is string => typeof name === 'string' && !ignored.has(name))
+    : undefined;
+  return {
+    ...resolved,
+    properties: Object.fromEntries(filteredEntries),
+    ...(required ? { required } : {}),
+  };
+}
+
 function buildResponse(
   document: OpenApiDocument,
   schema: unknown,
@@ -761,12 +810,13 @@ function buildResponse(
   warnings: string[],
   summary: OpenApiOperationSummary,
   modelNameRegistry: Map<string, string>,
+  responseEnvelopeIgnoreFields: string[],
 ): OperationResponse {
   if (!schema) return { kind: 'void', nullable: false };
 
   const outerSchema = resolveOpenApiSchema(document, schema) ?? resolveSchemaDeep(document, schema);
-  let payloadSchemaInput: unknown = schema;
-  let resolved = outerSchema;
+  let payloadSchemaInput: unknown = responsePayloadSchema(document, schema, responseEnvelopeIgnoreFields) ?? schema;
+  let resolved = resolveOpenApiSchema(document, payloadSchemaInput) ?? resolveSchemaDeep(document, payloadSchemaInput);
   let nullableFromEnvelope = isRecord(outerSchema) && isSchemaNullable(outerSchema);
   let dataEnvelopeOptional = false;
 
@@ -879,28 +929,111 @@ function openApiDartType(schema: unknown, document?: OpenApiDocument): string {
   }
 }
 
-function renderProviderMethod(operation: OperationInput): string {
+function renderProviderMethod(operation: OperationInput, featureName: string): string {
   const params = operation.parameters;
   const signature = params.length === 0
     ? `  Future<CResponse> ${operation.dartName}()`
-    : `  Future<CResponse> ${operation.dartName}({\n${params.map((parameter) => `    ${parameter.required ? 'required ' : ''}${parameter.providerDartType ?? parameter.dartType} ${parameter.dartName}${parameter.defaultValue !== undefined ? ` = ${parameter.defaultValue}` : ''},`).join('\n')}\n  })`;
-  const pathParams = params.filter((parameter) => parameter.location === 'path');
-  const pathSegments = operationPathSegments(operation, pathParams);
-  const queryParams = params.filter((parameter) => parameter.location === 'query');
-  const queryMap = queryParams.map(queryParameterEntry).join('\n          ');
-  const urlPath = queryParams.length > 0
-    ? `Uri(pathSegments: [${pathSegments.join(', ')}], queryParametersAll: {\n          ${queryMap}\n        }).toString()`
-    : `Uri(pathSegments: [${pathSegments.join(', ')}]).toString()`;
-  const body = params.find((parameter) => parameter.location === 'body');
+    : operation.useParamsClass
+      ? `  Future<CResponse> ${operation.dartName}({\n    required ${operationParamsBaseName(operation)}Params param,\n  })`
+      : `  Future<CResponse> ${operation.dartName}({\n${params.map((parameter) => `    ${parameter.required ? 'required ' : ''}${parameter.dartType} ${parameter.dartName}${parameter.defaultValue !== undefined ? ` = ${parameter.defaultValue}` : ''},`).join('\n')}\n  })`;
+
+  const endpointParameters = params.filter((parameter) => parameter.location === 'path' || parameter.location === 'query');
+  const endpointArgs = endpointParameters.map((parameter) => `          ${parameter.dartName}: ${operationParameterExpression(operation, parameter)},`).join('\n');
+  const endpointAccess = `ApiEndpoints.${toCamelCase(featureName)}.${operation.endpointMemberName}`;
+  const urlPath = endpointParameters.length > 0
+    ? `${endpointAccess}(\n${endpointArgs}\n        )`
+    : endpointAccess;
+
+  const bodyFields = params.filter((parameter) => parameter.location === 'bodyField');
+  const rawBody = params.find((parameter) => parameter.location === 'body');
   const headers = params.filter((parameter) => parameter.location === 'header');
   const configArgs = [
     `        method: Method.${operationMethod(operation)},`,
     `        urlPath: ${urlPath},`,
-    ...(body ? [`        data: ${body.dartName},`] : []),
-    ...(headers.length > 0 ? [`        headers: { ${headers.map((parameter) => `${parameter.required ? '' : `if (${parameter.dartName} != null) `}'${escapeDart(parameter.name)}': ${headerParameterValue(parameter)},`).join(' ')} },`] : []),
+    ...(bodyFields.length > 0 ? [`        data: {\n${bodyFields.map((parameter) => renderBodyFieldEntry(operation, parameter)).join('\n')}\n        },`] : []),
+    ...(rawBody ? [`        data: ${operationParameterExpression(operation, rawBody)},`] : []),
+    ...(headers.length > 0 ? [`        headers: { ${headers.map((parameter) => {
+      const value = operationParameterExpression(operation, parameter);
+      return `${parameter.required ? '' : `if (${value} != null) `}'${escapeDart(parameter.name)}': ${headerParameterValueExpression(parameter, value)},`;
+    }).join(' ')} },`] : []),
   ];
   const requestOptions = operation.needToken === false ? '\n      needToken: false,' : '';
-  return `${signature} {\n    return _requester.request(\n      key: '${escapeDart(operation.requestKey)}',\n      dioConfig: DioConfig(\n${configArgs.join('\n')}\n      ),${requestOptions}\n    );\n  }`;
+  return `${signature} async {\n    return _requester.request(\n      key: '${escapeDart(operation.requestKey)}',\n      dioConfig: DioConfig(\n${configArgs.join('\n')}\n      ),${requestOptions}\n    );\n  }`;
+}
+
+function renderBodyFieldEntry(operation: OperationInput, parameter: OperationParameter): string {
+  const value = operationParameterExpression(operation, parameter);
+  const guard = parameter.required || parameter.defaultValue !== undefined ? '' : `if (${value} != null) `;
+  return `          ${guard}'${escapeDart(parameter.name)}': ${value},`;
+}
+
+function operationParameterExpression(operation: OperationInput, parameter: OperationParameter): string {
+  return operation.useParamsClass ? `param.${parameter.dartName}` : parameter.dartName;
+}
+
+function renderApiEndpointMember(operation: OperationInput, prefix: string): string {
+  const params = operation.parameters.filter((parameter) => parameter.location === 'path' || parameter.location === 'query');
+  const pathParams = params.filter((parameter) => parameter.location === 'path');
+  const queryParams = params.filter((parameter) => parameter.location === 'query');
+  const rawPath = `${normalizeEndpointPrefix(prefix)}${operation.path.startsWith('/') ? operation.path : `/${operation.path}`}`;
+  let dartPath = escapeEndpointPath(rawPath);
+  for (const parameter of pathParams) {
+    const placeholder = `{${parameter.name}}`;
+    const interpolation = parameter.dartType.replace(/\?$/, '').startsWith('List<')
+      ? `\${${parameter.dartName}.map((item) => item.toString()).join(',')}`
+      : `$${parameter.dartName}`;
+    dartPath = dartPath.replaceAll(escapeEndpointPath(placeholder), interpolation);
+  }
+
+  if (params.length === 0) {
+    return `String get ${operation.endpointMemberName} => '${dartPath}';`;
+  }
+
+  const signature = params.map((parameter) => {
+    const required = parameter.required && parameter.defaultValue === undefined ? 'required ' : '';
+    const defaultValue = parameter.defaultValue !== undefined ? ` = ${parameter.defaultValue}` : '';
+    return `  ${required}${parameter.dartType} ${parameter.dartName}${defaultValue},`;
+  }).join('\n');
+
+  if (queryParams.length === 0) {
+    return `String ${operation.endpointMemberName}({\n${signature}\n}) => '${dartPath}';`;
+  }
+
+  const queryMap = queryParams.map((parameter) => endpointQueryParameterEntry(parameter)).join('\n');
+  return `String ${operation.endpointMemberName}({\n${signature}\n}) => Uri(\n  path: '${dartPath}',\n  queryParameters: {\n${queryMap}\n  },\n).toString();`;
+}
+
+function endpointQueryParameterEntry(parameter: OperationParameter): string {
+  const optionalGuard = parameter.required || parameter.defaultValue !== undefined
+    ? ''
+    : `if (${parameter.dartName} != null) `;
+  const baseType = parameter.dartType.replace(/\?$/, '');
+  if (baseType.startsWith('List<')) {
+    const values = `${parameter.dartName}.map((value) => value.toString())`;
+    if (parameter.style === 'spaceDelimited') return `    ${optionalGuard}'${escapeDart(parameter.name)}': ${values}.join(' '),`;
+    if (parameter.style === 'pipeDelimited') return `    ${optionalGuard}'${escapeDart(parameter.name)}': ${values}.join('|'),`;
+    return parameter.explode === false
+      ? `      ${optionalGuard}'${escapeDart(parameter.name)}': ${values}.join(','),`
+      : `      ${optionalGuard}'${escapeDart(parameter.name)}': ${values}.toList(),`;
+  }
+  if (baseType.startsWith('Map<String,')) {
+    if (parameter.style === 'deepObject') {
+      return `    ${optionalGuard}...${parameter.dartName}.map((key, value) => MapEntry('${escapeDart(parameter.name)}[\$key]', value.toString())),`;
+    }
+    if (parameter.style === 'form' && parameter.explode !== false) {
+      return `    ${optionalGuard}...${parameter.dartName}.map((key, value) => MapEntry(key, value.toString())),`;
+    }
+    return `    ${optionalGuard}'${escapeDart(parameter.name)}': ${parameter.dartName}.entries.map((entry) => '\${entry.key},\${entry.value}').join(','),`;
+  }
+  return `    ${optionalGuard}'${escapeDart(parameter.name)}': ${parameter.dartName}.toString(),`;
+}
+
+function normalizeEndpointPrefix(prefix: string): string {
+  return prefix.replace(/\/+$/, '');
+}
+
+function escapeEndpointPath(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
 function queryParameterEntry(parameter: OperationParameter): string {
@@ -931,11 +1064,11 @@ function queryParameterValues(parameter: OperationParameter): string {
   return `[${parameter.dartName}.toString()]`;
 }
 
-function headerParameterValue(parameter: OperationParameter): string {
+function headerParameterValueExpression(parameter: OperationParameter, expression: string): string {
   if (parameter.dartType.replace(/\?$/, '').startsWith('List<')) {
-    return `${parameter.dartName}.map((value) => value.toString()).join(',')`;
+    return `${expression}.map((value) => value.toString()).join(',')`;
   }
-  return `${parameter.dartName}.toString()`;
+  return `${expression}.toString()`;
 }
 
 function renderRepositoryMethod(operation: OperationInput): string {
@@ -947,13 +1080,9 @@ function renderRepositoryMethod(operation: OperationInput): string {
 function renderRepositoryImplMethod(operation: OperationInput, _featureName: string): string {
   const returnType = responseReturnType(operation.response);
   const params = repositoryParameter(operation);
-  const callArgs = operation.parameters.map((parameter) => {
-    const value = operation.useParamsClass ? `param.${parameter.dartName}` : parameter.dartName;
-    const serializedValue = parameter.bodyModelClassName
-      ? (parameter.dartType.endsWith('?') ? `${value}?.toJson()` : `${value}.toJson()`)
-      : value;
-    return `      ${parameter.dartName}: ${serializedValue},`;
-  }).join('\n');
+  const callArgs = operation.useParamsClass
+    ? '      param: param,'
+    : operation.parameters.map((parameter) => `      ${parameter.dartName}: ${parameter.dartName},`).join('\n');
   const apiCall = `apiProvider.${operation.dartName}(${callArgs ? `\n${callArgs}\n    ` : ''})`;
   const responseCheck = '    if (!response.isSuccess) throw ApiException.fromResponse(response);';
   const envelopeGuard = operation.response.dataEnvelopeOptional
@@ -1175,7 +1304,7 @@ function buildRequestKey(featureName: string, operationName: string): string {
   if (suffix.startsWith(featureClass)) suffix = suffix.slice(featureClass.length);
   else if (!verb && operationClass.endsWith(featureClass)) suffix = operationClass.slice(0, -featureClass.length);
   if (!suffix) suffix = verb || operationClass;
-  return `${featureName}-${toSnakeCase(suffix)}`;
+  return `${featureName}-${toSnakeCase(suffix).replace(/_/g, '-')}`;
 }
 
 function operationParamsBaseName(operation: OperationInput): string {
@@ -1289,6 +1418,18 @@ function dartLiteral(value: unknown, _type: string): string | undefined {
   return undefined;
 }
 
+
+function buildEndpointMemberName(operationName: string, featureName: string, pathParameters: OperationParameter[]): string {
+  let value = toPascalCase(operationName);
+  value = value.replace(/^(Get|Fetch|List|Create|Add|Post|Put|Patch|Delete|Remove|Update|Revoke|Cancel|Check|Load)/, '');
+  const feature = toPascalCase(featureName);
+  if (value.startsWith(feature) && value.length > feature.length) value = value.slice(feature.length);
+  for (const parameter of [...pathParameters].reverse()) {
+    const suffix = toPascalCase(parameter.name);
+    if (value.endsWith(suffix) && value.length > suffix.length) value = value.slice(0, -suffix.length);
+  }
+  return toCamelCase(value || operationName || 'endpoint');
+}
 
 function stripOperationVerb(value: string): string {
   const pascal = toPascalCase(value);

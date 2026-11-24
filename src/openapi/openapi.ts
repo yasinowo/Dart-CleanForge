@@ -1,5 +1,3 @@
-import { JSON_SCHEMA, load } from 'js-yaml';
-
 export type OpenApiSpecificationKind = 'swagger' | 'openapi';
 
 export interface OpenApiOperationSummary {
@@ -31,6 +29,164 @@ export interface OpenApiSchemaPropertySummary {
 
 export type OpenApiDocument = Record<string, unknown>;
 
+/**
+ * Extract candidate specification/config URLs from Swagger UI HTML, initializer
+ * JavaScript, or swagger-config JSON. Candidates are resolved against the
+ * fetched page URL so relative Swashbuckle/Springdoc paths work automatically.
+ */
+export function extractOpenApiSourceUrls(sourceText: string, baseUrl: string): string[] {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+
+  const add = (rawValue: unknown): void => {
+    if (typeof rawValue !== 'string') return;
+    const normalized = decodeSourceUrlLiteral(rawValue.trim());
+    if (!normalized || normalized.startsWith('#')) return;
+
+    try {
+      const resolved = new URL(normalized, baseUrl);
+      if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return;
+      const value = resolved.toString();
+      if (!seen.has(value)) {
+        seen.add(value);
+        candidates.push(value);
+      }
+    } catch {
+      // Ignore malformed candidates; the caller will report the source page.
+    }
+  };
+
+  try {
+    const sourceUrl = new URL(baseUrl);
+    add(sourceUrl.searchParams.get('configUrl'));
+    add(sourceUrl.searchParams.get('url'));
+  } catch {
+    // baseUrl is validated by the connection layer.
+  }
+
+  // Springdoc's /swagger-config endpoint is JSON and commonly exposes either
+  // `url` or `urls: [{ url, name }]`.
+  try {
+    const parsed = JSON.parse(sourceText) as unknown;
+    collectConfiguredUrls(parsed, add, new Set<object>());
+  } catch {
+    // HTML / JavaScript is handled below.
+  }
+
+  // SwaggerUIBundle({...}) initializers use url/configUrl fields. The same
+  // pattern also catches entries inside `urls: [...]`.
+  const configuredUrlPattern = /\b(?:url|configUrl)\s*:\s*["'`]([^"'`]+)["'`]/g;
+  for (const match of sourceText.matchAll(configuredUrlPattern)) {
+    add(match[1]);
+  }
+
+  // Some generated initializers/config objects quote the property name.
+  const quotedConfiguredUrlPattern = /["'](?:url|configUrl)["']\s*:\s*["'`]([^"'`]+)["'`]/g;
+  for (const match of sourceText.matchAll(quotedConfiguredUrlPattern)) {
+    add(match[1]);
+  }
+
+  // Modern Swagger UI distributions often keep the actual URL in
+  // swagger-initializer.js rather than directly in index.html.
+  const scriptPattern = /<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi;
+  for (const match of sourceText.matchAll(scriptPattern)) {
+    const src = match[1] ?? '';
+    if (/swagger[-_.]?(?:initializer|config)|openapi[-_.]?(?:initializer|config)/i.test(src)) {
+      add(src);
+    }
+  }
+
+  return candidates.sort((left, right) => candidateScore(right) - candidateScore(left));
+}
+
+export function looksLikeHtmlDocument(sourceText: string): boolean {
+  const trimmed = sourceText.trimStart().slice(0, 2048).toLowerCase();
+  return trimmed.startsWith('<!doctype html')
+    || trimmed.startsWith('<html')
+    || /<html\b/.test(trimmed)
+    || /<swagger-ui\b/.test(trimmed);
+}
+
+function collectConfiguredUrls(
+  value: unknown,
+  add: (value: unknown) => void,
+  visited: Set<object>,
+): void {
+  if (Array.isArray(value)) {
+    for (const item of value) collectConfiguredUrls(item, add, visited);
+    return;
+  }
+  if (!isRecord(value) || visited.has(value)) return;
+  visited.add(value);
+
+  for (const [key, child] of Object.entries(value)) {
+    if (key === 'url' || key === 'configUrl') add(child);
+    if (key === 'urls' || key === 'configUrls') collectConfiguredUrls(child, add, visited);
+  }
+}
+
+function decodeSourceUrlLiteral(value: string): string {
+  return value
+    .replace(/\\\//g, '/')
+    .replace(/&amp;/gi, '&')
+    .replace(/&#x2F;/gi, '/')
+    .replace(/&#47;/g, '/');
+}
+
+function candidateScore(value: string): number {
+  const lower = value.toLowerCase();
+  let score = 0;
+  if (/\.json(?:$|[?#])/.test(lower)) score += 8;
+  if (/\.ya?ml(?:$|[?#])/.test(lower)) score += 8;
+  if (/swagger\.json|openapi\.json|api-docs/.test(lower)) score += 7;
+  if (/swagger|openapi/.test(lower)) score += 4;
+  if (/initializer|config/.test(lower)) score += 2;
+  return score;
+}
+
+
+interface JsYamlModule {
+  JSON_SCHEMA: unknown;
+  load(source: string, options?: { schema?: unknown }): unknown;
+}
+
+/**
+ * Keep JSON parsing dependency-free so the extension can always activate.
+ * YAML support is loaded lazily because VS Code reads command contributions before
+ * extension activation; a missing production dependency must never make every
+ * command appear as "not found".
+ */
+function parseJsonOrYaml(sourceText: string): unknown {
+  const trimmed = sourceText.trim();
+
+  // JSON can legally have any root type (including a JSON-encoded string), so
+  // try it first instead of only checking for { / [. YAML is the fallback.
+  try {
+    return JSON.parse(trimmed) as unknown;
+  } catch {
+    // Not JSON; continue with YAML parsing.
+  }
+
+  let yaml: JsYamlModule;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    yaml = require('js-yaml') as JsYamlModule;
+  } catch (error) {
+    const code = isRecord(error) && typeof error.code === 'string' ? error.code : undefined;
+    if (code === 'MODULE_NOT_FOUND') {
+      throw new Error(
+        'YAML support is unavailable because the packaged js-yaml runtime dependency is missing. ' +
+        'Reinstall Dart CleanForge from the packaged VSIX, or use the JSON Swagger/OpenAPI endpoint.',
+      );
+    }
+    throw error;
+  }
+
+  // JSON_SCHEMA keeps YAML scalar values close to JSON semantics (for example,
+  // date-looking strings remain strings instead of becoming JavaScript Dates).
+  return yaml.load(sourceText, { schema: yaml.JSON_SCHEMA });
+}
+
 const HTTP_METHODS = [
   'get',
   'post',
@@ -50,15 +206,34 @@ export function parseOpenApiDocument(sourceText: string): OpenApiDocument {
 
   let parsed: unknown;
   try {
-    // JSON_SCHEMA keeps YAML scalar values close to JSON semantics (for example,
-    // date-looking strings remain strings instead of becoming JavaScript Dates).
-    parsed = load(sourceText, { schema: JSON_SCHEMA });
+    parsed = parseJsonOrYaml(sourceText);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(`Could not parse the Swagger / OpenAPI document: ${detail}`);
   }
 
+  // Some gateways return the OpenAPI JSON as a JSON-encoded string. Unwrap one
+  // layer so a valid specification still works instead of surfacing a root-type error.
+  if (typeof parsed === 'string') {
+    const nested = parsed.trim();
+    if (nested.startsWith('{') || nested.startsWith('[')) {
+      try {
+        parsed = JSON.parse(nested) as unknown;
+      } catch {
+        // Keep the original scalar so the descriptive error below is used.
+      }
+    }
+  }
+
   if (!isRecord(parsed)) {
+    if (looksLikeHtmlDocument(sourceText)) {
+      throw new Error(
+        'The provided URL returned an HTML Swagger UI page instead of the OpenAPI document.',
+      );
+    }
+    if (Array.isArray(parsed)) {
+      throw new Error('The Swagger / OpenAPI document root is an array. A valid specification must be a JSON/YAML object.');
+    }
     throw new Error('The Swagger / OpenAPI document must have an object at its root.');
   }
 

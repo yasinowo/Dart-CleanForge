@@ -1,8 +1,48 @@
 # Changelog
 
+## 0.6.1
+
+- Fixed Open View so it opens the contributed Activity Bar container without invoking an unsupported synthetic WebviewView focus command.
+- Hardened the activation smoke test to reject unknown VS Code commands and verify that the WebviewView is explicitly shown.
+- Removed a disconnected-state Webview handler that referenced a History control that is not rendered until an OpenAPI document is connected.
+
 All notable changes to Dart CleanForge are documented in this file.
 
 ## Unreleased
+- Improved API Runner discoverability: API Inspector now exposes a prominent **Try API** shortcut and a dedicated, highlighted Try API panel near the top of the inspector.
+- Clarified no-input operations with an explicit direct-execution message, renamed the primary action to **Execute request**, and added a one-click shortcut to manage the Bearer token.
+- Reworked Saved Requests into a clearly labeled preset card. Load/Delete stay disabled until a preset is selected, empty states explain how to save the first preset, and save/load/delete actions show inline feedback.
+- Clarified Request History actions as **Load into Try API** (does not send) and **Run again** (executes immediately), with explanatory text and larger, responsive buttons.
+- Added regression assertions for the Try API shortcut, preset states, token management, and history action labels. Kept the package version at `0.6.0`.
+- Expanded the OpenAPI Explorer into a daily-use API workspace with Favorites, named Saved Requests, Request History with Load/Run again, Copy as cURL, and schema-derived Generate/Reset request-body actions.
+- Added response-schema validation after API Runner execution. Matching responses get a clear success state; mismatches report field paths and reasons such as wrong primitive types, enum violations, or missing required fields.
+- Saved Requests and History intentionally never store bearer-token values; tokens remain in VS Code Secret Storage. History is capped at 25 entries with bounded response previews.
+- Added regression coverage for response-schema validation, cURL generation, Favorites, Saved Requests, History, and Runner secret-handling.
+- Kept the package version at `0.6.0`.
+
+- Added an in-sidebar **API Runner**: detected/overridable Base URL, Bearer token support, per-operation path/query/header/body inputs, Execute, response status/timing/headers, full response preview, and separate top-level `data` preview/copy for CResponse-style envelopes.
+- Bearer tokens saved for reuse are stored in VS Code Secret Storage, not workspace settings; a pasted unsaved token can also be used for a one-off request.
+- Added schema-derived request examples and an HTTP smoke test covering path/query/header parameters, JSON body, Authorization header, Base URL joining, and inner `data` extraction.
+
+- Added a standalone OpenAPI Explorer in the sidebar with API/model inspectors, method/tag filters, schema relationships, cross-navigation, and copy actions.
+
+- Made the Activity Bar View the primary user-facing workflow: Command Palette now exposes only **Dart CleanForge: Open View** for normal use, while legacy commands remain registered for compatibility and internal View actions.
+- Added an in-sidebar **Generator Settings** panel for Features root, `ApiEndpoints` path, endpoint prefix, and ignored response-envelope fields, with workspace Save/Restore Defaults actions and a link to advanced VS Code settings.
+- Added sidebar regression coverage that saves settings through the Webview message path, verifies the View re-renders the saved values, and syntax-checks the generated Webview scripts.
+- Kept the package version at `0.6.0`.
+
+- Moved Swagger-generated Provider URLs to the project `ApiEndpoints` registry. The generator now safely adds the Feature accessor/class and only missing endpoint members to the configurable `lib/app/api_network/api_endpoints.dart` target; existing manual endpoint members are preserved.
+- Changed JSON object request bodies to flow through generated Params into the API Provider, where `DioConfig.data` is built from explicit JSON keys and `param.<field>` values instead of passing a raw `Map<String, dynamic>` body. Swagger request cancellation keys are normalized to kebab-case as well.
+- Added configurable response-envelope metadata ignores, defaulting to `isSuccess`, `statusCode`, `code`, `message`, and `totalRecord`, and applied the same payload selection to warning analysis.
+- Reduced OpenAPI warning noise by suppressing normal security-requirement and enum-as-primitive notices; previews now show only the first actionable warnings with the remaining count collapsed.
+- Kept the package version at `0.6.0`.
+
+- Fixed the Swagger sidebar staying one connection behind after a successful connect/replace. The freshly loaded connection is now pushed directly into the Webview, including the first reveal path, instead of relying on an immediate workspace-state re-read.
+- Added a sidebar refresh regression test covering first connect, second connect/replace, and connecting before the View is opened.
+
+- Fixed a startup/activation failure that could make contributed commands appear in VS Code but fail with `command ... not found`. OpenAPI YAML parsing is now loaded lazily, so missing YAML runtime code cannot prevent the extension, commands, or sidebar from activating.
+- Fixed VSIX packaging so production `node_modules` dependencies are not excluded by `.vscodeignore`, and normalized lockfile tarball URLs to the public npm registry instead of the build environment's private registry.
+- Added an activation smoke test that verifies every contributed command is registered, the `dartCleanForge.sidebar` WebviewView provider renders in disconnected and connected states, and **Dart CleanForge: Open View** reveals and focuses the sidebar.
 
 - Added a persistent Dart CleanForge Activity Bar sidebar as the primary Swagger workflow, without changing the `0.6.0` package version.
 - Added API/Model tabs, shared search, multi-endpoint checkboxes, selection persistence, **Select visible/Clear**, and a fixed **Generate Feature** action.
@@ -121,3 +161,9 @@ All notable changes to Dart CleanForge are documented in this file.
 ## 0.1.0
 
 - Initial MVP release.
+
+### Swagger URL connection hardening
+- Swagger UI page URLs can now be connected directly when their initializer/config exposes the underlying OpenAPI document.
+- Supports common `swagger-initializer.js`, `configUrl`, Springdoc `swagger-config`, and multi-URL config shapes.
+- JSON-encoded OpenAPI documents are unwrapped before validation.
+- Replaces the ambiguous root-object failure for HTML pages with actionable Swagger UI discovery errors.

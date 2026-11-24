@@ -7,6 +7,7 @@ import { renderFeatureTemplates } from '../templates/feature_templates';
 import { generateOpenApiFeature } from '../openapi/feature_generator';
 import { extractDartClassMember, hashDartMember, isUnmodifiedGeneratedFile, mergeDartClassMembers, mergeDartMethodBody } from '../openapi/safe_merge';
 import { buildSidebarOpenApiData, getOperationSelectionKey } from '../sidebar/sidebar_data';
+import { mergeApiEndpointsSource } from '../openapi/api_endpoints_merge';
 import {
   collectOpenApiSchemaSearchTerms,
   describeOpenApiSchemaType,
@@ -470,7 +471,8 @@ assert.ok(turnPlan.files.some((file) => file.relativePath === 'data/repositories
 assert.ok(turnPlan.files.some((file) => file.relativePath === 'param/turn_list_param.dart'));
 assert.match(turnPlan.files.find((file) => file.relativePath === 'param/turn_list_param.dart')?.content ?? '', /class TurnListParams/);
 assert.match(turnPlan.files.find((file) => file.relativePath === 'data/datasources/turn_api_provider.dart')?.content ?? '', /key: 'turn-list'/);
-assert.match(turnPlan.files.find((file) => file.relativePath === 'data/datasources/turn_api_provider.dart')?.content ?? '', /Uri\(pathSegments:/);
+assert.match(turnPlan.files.find((file) => file.relativePath === 'data/datasources/turn_api_provider.dart')?.content ?? '', /ApiEndpoints\.turn\./);
+assert.ok(turnPlan.files.some((file) => file.strategy === 'apiEndpoints' && file.relativePath === 'lib/app/api_network/api_endpoints.dart'));
 assert.match(turnPlan.files.find((file) => file.relativePath === 'data/datasources/turn_api_provider.dart')?.content ?? '', /Method\.post/);
 assert.match(turnPlan.files.find((file) => file.relativePath === 'data/repositories_impl/turn_repository_impl.dart')?.content ?? '', /innerDataList/);
 assert.match(turnPlan.files.find((file) => file.relativePath === 'data/repositories_impl/turn_repository_impl.dart')?.content ?? '', /innerDataMap/);
@@ -558,10 +560,11 @@ const swagger2FeatureDocument = parseOpenApiDocument(JSON.stringify({
   },
 }));
 const swagger2FeaturePlan = generateOpenApiFeature(swagger2FeatureDocument, getOpenApiSummary(swagger2FeatureDocument).operations, { featureName: 'auth' });
-assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'param/login_body.dart')?.content ?? '', /class LoginBody/);
+assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'param/login_param.dart')?.content ?? '', /class LoginParams/);
+assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'param/login_param.dart')?.content ?? '', /final String username;/);
 assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '', /Method\.post/);
-assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '', /data: body/);
-assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/repositories_impl/auth_repository_impl.dart')?.content ?? '', /body: body\.toJson\(\)/);
+assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '', /'username': param\.username/);
+assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/repositories_impl/auth_repository_impl.dart')?.content ?? '', /param: param/);
 assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'domain/repositories/auth_repository.dart')?.content ?? '', /Future<LoginResponseEntity> login/);
 
 // allOf component inheritance is flattened into the generated Model/Entity fields.
@@ -648,7 +651,7 @@ const unsupportedSchemaFeaturesDocument = parseOpenApiDocument(JSON.stringify({
 const unsupportedSchemaPlan = generateOpenApiFeature(unsupportedSchemaFeaturesDocument, getOpenApiSummary(unsupportedSchemaFeaturesDocument).operations, { featureName: 'schema_review' });
 assert.ok(unsupportedSchemaPlan.warnings.some((warning) => warning.includes('oneOf/anyOf')));
 assert.ok(unsupportedSchemaPlan.warnings.some((warning) => warning.includes('external schema reference')));
-assert.ok(unsupportedSchemaPlan.warnings.some((warning) => warning.includes('enum constraint')));
+assert.ok(!unsupportedSchemaPlan.warnings.some((warning) => warning.includes('enum constraint')));
 assert.ok(unsupportedSchemaPlan.warnings.some((warning) => warning.includes('multi-type JSON Schema union')));
 
 const unsupportedMethodDocument = parseOpenApiDocument(JSON.stringify({
@@ -840,20 +843,19 @@ const createUserSearchTerms = collectOpenApiSchemaSearchTerms(requestBodyDocumen
 assert.ok(createUserSearchTerms.includes('attributes'));
 assert.ok(createUserSearchTerms.includes('metadata'));
 assert.ok(createUserSearchTerms.includes('Profile'));
-const createUserBody = requestBodyPlan.files.find((file) => file.relativePath === 'param/create_user_body.dart')?.content ?? '';
 const createUserParams = requestBodyPlan.files.find((file) => file.relativePath === 'param/user_param.dart')?.content ?? '';
 const createUserProvider = requestBodyPlan.files.find((file) => file.relativePath === 'data/datasources/users_api_provider.dart')?.content ?? '';
 const createUserRepositoryImpl = requestBodyPlan.files.find((file) => file.relativePath === 'data/repositories_impl/users_repository_impl.dart')?.content ?? '';
 const createUserRepository = requestBodyPlan.files.find((file) => file.relativePath === 'domain/repositories/users_repository.dart')?.content ?? '';
-assert.match(createUserBody, /class CreateUserBody/);
-assert.match(createUserBody, /final Map<String, String>\? attributes;/);
-assert.match(createUserBody, /'attributes': attributes/);
-assert.match(createUserParams, /import '\.\/create_user_body\.dart';/);
-assert.match(createUserParams, /final CreateUserBody body;/);
-assert.match(createUserProvider, /required Map<String, dynamic> body/);
-assert.match(createUserProvider, /data: body/);
+assert.doesNotMatch(requestBodyPlan.files.map((file) => file.relativePath).join('\n'), /create_user_body/);
+assert.match(createUserParams, /final String name;/);
+assert.match(createUserParams, /final int\? age;/);
+assert.match(createUserParams, /final Map<String, String>\? attributes;/);
+assert.match(createUserProvider, /required UserParams param/);
+assert.match(createUserProvider, /'name': param\.name/);
+assert.match(createUserProvider, /if \(param\.age != null\) 'age': param\.age/);
 assert.match(createUserProvider, /needToken: false/);
-assert.match(createUserRepositoryImpl, /body: param\.body\.toJson\(\)/);
+assert.match(createUserRepositoryImpl, /param: param/);
 assert.match(createUserRepository, /Future<UserEntity> createUser\(\{\s+required UserParams param,\s+\}\)/);
 assert.doesNotMatch(createUserRepository, /ErrorResponseEntity/);
 const userResponseModel = requestBodyPlan.files.find((file) => file.relativePath === 'data/model/user_model.dart')?.content ?? '';
@@ -930,10 +932,14 @@ const queryArrayDocument = parseOpenApiDocument(JSON.stringify({
 }));
 const queryArrayPlan = generateOpenApiFeature(queryArrayDocument, getOpenApiSummary(queryArrayDocument).operations, { featureName: 'items' });
 const queryArrayProvider = queryArrayPlan.files.find((file) => file.relativePath === 'data/datasources/items_api_provider.dart')?.content ?? '';
-assert.match(queryArrayProvider, /required String pathId/);
-assert.match(queryArrayProvider, /required int queryId/);
-assert.match(queryArrayProvider, /Uri\(pathSegments: \['items', '\$\{pathId\.toString\(\)\}'\]/);
-assert.match(queryArrayProvider, /'tags': tags\.map\(\(value\) => value\.toString\(\)\)\.toList\(\)/);
+assert.match(queryArrayProvider, /required GetItemsParams param/);
+const queryArrayParams = queryArrayPlan.files.find((file) => file.relativePath === 'param/get_items_param.dart')?.content ?? '';
+assert.match(queryArrayParams, /final String pathId;/);
+assert.match(queryArrayParams, /final int queryId;/);
+assert.match(queryArrayProvider, /ApiEndpoints\.items\.items/);
+const queryArrayEndpoints = queryArrayPlan.files.find((file) => file.strategy === 'apiEndpoints')?.apiEndpointsPatch?.members.join('\n') ?? '';
+assert.match(queryArrayEndpoints, /Uri\(/);
+assert.match(queryArrayEndpoints, /'tags': tags\.map\(\(value\) => value\.toString\(\)\)\.toList\(\)/);
 
 const deepObjectQueryDocument = parseOpenApiDocument(JSON.stringify({
   openapi: '3.0.3',
@@ -949,8 +955,8 @@ const deepObjectQueryDocument = parseOpenApiDocument(JSON.stringify({
   },
 }));
 const deepObjectQueryPlan = generateOpenApiFeature(deepObjectQueryDocument, getOpenApiSummary(deepObjectQueryDocument).operations, { featureName: 'search' });
-const deepObjectProvider = deepObjectQueryPlan.files.find((file) => file.relativePath === 'data/datasources/search_api_provider.dart')?.content ?? '';
-assert.ok(deepObjectProvider.includes("...filter.map((key, value) => MapEntry('filter[$key]'"));
+const deepObjectEndpoints = deepObjectQueryPlan.files.find((file) => file.strategy === 'apiEndpoints')?.apiEndpointsPatch?.members.join('\n') ?? '';
+assert.ok(deepObjectEndpoints.includes("...filter.map((key, value) => MapEntry('filter[$key]'"));
 
 const authDefaultDocument = parseOpenApiDocument(JSON.stringify({
   openapi: '3.0.3',
@@ -990,5 +996,108 @@ const reservedAndCollidingModel = reservedAndCollidingPlan.files.find((file) => 
 assert.match(reservedAndCollidingModel, /final String\? userId;/);
 assert.match(reservedAndCollidingModel, /final String\? userId2;/);
 assert.match(reservedAndCollidingModel, /final String\? classValue;/);
+
+
+// ApiEndpoints integration keeps URL construction out of ApiProvider and extends the central endpoint file safely.
+const accessDocument = parseOpenApiDocument(JSON.stringify({
+  openapi: '3.0.4',
+  info: { title: 'Access', version: '1.0.0' },
+  security: [{ bearerAuth: [] }],
+  paths: {
+    '/Access/EnabledAuthorize': {
+      get: {
+        operationId: 'getAccessEnabledAuthorize',
+        responses: { '200': { description: 'OK', content: { 'application/json': { schema: { type: 'boolean' } } } } },
+      },
+    },
+    '/Access/EditRole/{roleId}': {
+      put: {
+        operationId: 'putAccessEditRoleRoleId',
+        parameters: [{ name: 'roleId', in: 'path', required: true, schema: { type: 'integer' } }],
+        requestBody: {
+          required: true,
+          content: { 'application/json': { schema: {
+            type: 'object', required: ['entityType'], properties: {
+              entityType: { type: 'integer', enum: [1, 2] },
+              title: { type: 'string' },
+            },
+          } } },
+        },
+        responses: { '204': { description: 'Updated' } },
+      },
+    },
+  },
+}));
+const accessPlan = generateOpenApiFeature(accessDocument, getOpenApiSummary(accessDocument).operations, { featureName: 'access' });
+const accessProvider = accessPlan.files.find((file) => file.relativePath === 'data/datasources/access_api_provider.dart')?.content ?? '';
+const accessParams = accessPlan.files.find((file) => file.relativePath === 'param/access_edit_role_role_id_param.dart')?.content ?? '';
+const accessEndpointFile = accessPlan.files.find((file) => file.strategy === 'apiEndpoints');
+assert.match(accessProvider, /urlPath: ApiEndpoints\.access\.enabledAuthorize/);
+assert.match(accessProvider, /key: 'access-edit-role-role-id'/);
+assert.match(accessProvider, /required AccessEditRoleRoleIdParams param/);
+assert.match(accessProvider, /'entityType': param\.entityType/);
+assert.match(accessProvider, /if \(param\.title != null\) 'title': param\.title/);
+assert.match(accessParams, /final int roleId;/);
+assert.match(accessParams, /final int entityType;/);
+assert.match(accessParams, /final String\? title;/);
+assert.ok(accessEndpointFile?.apiEndpointsPatch);
+assert.match(accessEndpointFile?.apiEndpointsPatch?.members.join('\n') ?? '', /String get enabledAuthorize => '\$_v1\/Access\/EnabledAuthorize';/);
+assert.match(accessEndpointFile?.apiEndpointsPatch?.members.join('\n') ?? '', /String editRole\(\{/);
+assert.match(accessEndpointFile?.apiEndpointsPatch?.members.join('\n') ?? '', /'\$_v1\/Access\/EditRole\/\$roleId'/);
+assert.ok(!accessPlan.warnings.some((warning) => warning.includes('security requirement')));
+assert.ok(!accessPlan.warnings.some((warning) => warning.includes('enum constraint')));
+
+const existingApiEndpoints = `final class ApiEndpoints {
+  const ApiEndpoints._();
+  static const Splash splash = Splash();
+}
+
+final class Splash {
+  const Splash();
+  String get ping => '\$_v1/ping';
+}
+`;
+const mergedApiEndpoints = mergeApiEndpointsSource(existingApiEndpoints, accessEndpointFile!.apiEndpointsPatch!);
+assert.equal(mergedApiEndpoints.error, undefined);
+assert.match(mergedApiEndpoints.content, /static const Access access = Access\(\);/);
+assert.match(mergedApiEndpoints.content, /final class Access/);
+assert.match(mergedApiEndpoints.content, /String get enabledAuthorize/);
+const mergedAgain = mergeApiEndpointsSource(mergedApiEndpoints.content, accessEndpointFile!.apiEndpointsPatch!);
+assert.equal(mergedAgain.content, mergedApiEndpoints.content);
+const manualAccessSource = `final class ApiEndpoints {
+  const ApiEndpoints._();
+  static const Access access = Access();
+}
+
+final class Access {
+  const Access();
+  String get enabledAuthorize => 'manual-path';
+  String get customManualEndpoint => '\$_v1/manual';
+}
+`;
+const manualAccessMerged = mergeApiEndpointsSource(manualAccessSource, accessEndpointFile!.apiEndpointsPatch!);
+assert.match(manualAccessMerged.content, /enabledAuthorize => 'manual-path'/);
+assert.match(manualAccessMerged.content, /customManualEndpoint/);
+assert.match(manualAccessMerged.content, /String editRole/);
+
+// Configurable envelope ignore fields must not leak transport metadata into generated models.
+const customEnvelopeDocument = parseOpenApiDocument(JSON.stringify({
+  openapi: '3.0.3', info: { title: 'Envelope ignore', version: '1.0.0' },
+  paths: { '/result': { get: { operationId: 'getResult', responses: { '200': { description: 'OK', content: { 'application/json': { schema: {
+    type: 'object', properties: {
+      value: { type: 'string' },
+      statusCode: { type: 'integer', enum: [0, 1] },
+      trace: { type: 'string' },
+    },
+  } } } } } } } },
+}));
+const customEnvelopePlan = generateOpenApiFeature(customEnvelopeDocument, getOpenApiSummary(customEnvelopeDocument).operations, {
+  featureName: 'result',
+  responseEnvelopeIgnoreFields: ['statusCode', 'trace'],
+});
+const customEnvelopeModel = customEnvelopePlan.files.find((file) => file.relativePath === 'data/model/get_result_model.dart')?.content ?? '';
+assert.match(customEnvelopeModel, /final String\? value;/);
+assert.doesNotMatch(customEnvelopeModel, /statusCode/);
+assert.doesNotMatch(customEnvelopeModel, /trace/);
 
 console.log('All generator tests passed.');

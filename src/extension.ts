@@ -97,8 +97,8 @@ export function activate(context: vscode.ExtensionContext): void {
     async () => {
       const connection = await connectOpenApi(context, { openBrowserAfterConnect: false });
       if (connection) {
-        await sidebarProvider.clearSelection();
-        await sidebarProvider.show();
+        await sidebarProvider.applyConnection(connection, { clearSelection: true });
+        await sidebarProvider.show(connection);
       }
     },
   );
@@ -106,7 +106,7 @@ export function activate(context: vscode.ExtensionContext): void {
     'dartCleanForge.refreshOpenApi',
     async () => {
       const connection = await refreshOpenApiConnection(context);
-      if (connection) await sidebarProvider.reconcileSelection(connection);
+      if (connection) await sidebarProvider.applyConnection(connection);
     },
   );
   const browseOpenApiDisposable = vscode.commands.registerCommand(
@@ -198,8 +198,10 @@ async function openGenerator(
     case 'connect': {
       const connection = await connectOpenApi(context, { openBrowserAfterConnect: false });
       if (connection) {
-        await sidebarProvider?.clearSelection();
-        await sidebarProvider?.show();
+        if (sidebarProvider) {
+          await sidebarProvider.applyConnection(connection, { clearSelection: true });
+          await sidebarProvider.show(connection);
+        }
       }
       break;
     }

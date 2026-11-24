@@ -2,7 +2,7 @@
   "name": "dart-cleanforge",
   "displayName": "Dart CleanForge",
   "description": "Generate Dart Models, Entities, and Clean Architecture templates from JSON or Swagger / OpenAPI schemas.",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "publisher": "local-development",
   "license": "MIT",
   "engines": {
@@ -43,8 +43,14 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile && node out/test/run.js",
-    "package": "npx @vscode/vsce package --allow-missing-repository"
+    "test": "npm run compile && node out/test/run.js && npm run test:activation && npm run test:sidebar && npm run test:explorer && npm run test:runner && npm run test:runner-sidebar",
+    "package": "npx @vscode/vsce package --allow-missing-repository",
+    "test:activation": "node scripts/activation-smoke.cjs",
+    "test:swagger-ui": "node scripts/swagger-ui-smoke.cjs",
+    "test:sidebar": "node scripts/sidebar-refresh-smoke.cjs",
+    "test:explorer": "node scripts/explorer-smoke.cjs",
+    "test:runner": "node scripts/api-runner-smoke.cjs",
+    "test:runner-sidebar": "node scripts/runner-sidebar-smoke.cjs"
   },
   "contributes": {
     "commands": [
@@ -97,6 +103,26 @@
       "commandPalette": [
         {
           "command": "dartCleanForge.generateModelAndEntity",
+          "when": "false"
+        },
+        {
+          "command": "dartCleanForge.connectOpenApi",
+          "when": "false"
+        },
+        {
+          "command": "dartCleanForge.openGenerator",
+          "when": "false"
+        },
+        {
+          "command": "dartCleanForge.browseOpenApi",
+          "when": "false"
+        },
+        {
+          "command": "dartCleanForge.generateFeatureFromOpenApi",
+          "when": "false"
+        },
+        {
+          "command": "dartCleanForge.refreshOpenApi",
           "when": "false"
         },
         {
@@ -178,6 +204,30 @@
           "type": "string",
           "default": "../../../../core/resources/data_state.dart",
           "description": "Fallback import used by Swagger-generated UseCases when the project UseCase base class cannot be detected automatically."
+        },
+        "dartCleanForge.swaggerApiEndpointsPath": {
+          "type": "string",
+          "default": "lib/app/api_network/api_endpoints.dart",
+          "description": "Workspace-relative ApiEndpoints file used by Swagger-generated API providers."
+        },
+        "dartCleanForge.swaggerApiEndpointPrefix": {
+          "type": "string",
+          "default": "$_v1",
+          "description": "Dart path prefix expression used when adding Swagger endpoints to ApiEndpoints, for example $_v1."
+        },
+        "dartCleanForge.swaggerResponseEnvelopeIgnoreFields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "isSuccess",
+            "statusCode",
+            "code",
+            "message",
+            "totalRecord"
+          ],
+          "description": "Top-level response envelope fields ignored when generating Swagger response Models. A top-level data field is still treated as the payload."
         },
         "dartCleanForge.createFoldersIfMissing": {
           "type": "boolean",
@@ -435,7 +485,7 @@
         {
           "type": "webview",
           "id": "dartCleanForge.sidebar",
-          "name": "Generator"
+          "name": "OpenAPI Explorer"
         }
       ]
     }

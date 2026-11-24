@@ -7,6 +7,7 @@ import { getOpenApiFeatureTemplates } from '../templates/openapi_feature_templat
 import { extractDartClassMember, hashDartMember, isUnmodifiedGeneratedFile, mergeDartClassMembers, mergeDartMethodBody } from './safe_merge';
 import { connectOpenApi, getSavedOpenApiConnection, SavedOpenApiConnection } from './connection';
 import { collectOpenApiSchemaSearchTerms, getOpenApiOperationDefinition, OpenApiOperationSummary } from './openapi';
+import { mergeApiEndpointsSource } from './api_endpoints_merge';
 
 interface GeneratedManifest {
   version: 2;
@@ -104,6 +105,9 @@ export async function generateFeatureFromOpenApi(
       modelSuffix: config.get('modelSuffix', 'Model'),
       entitySuffix: config.get('entitySuffix', 'Entity'),
       useCaseBaseImport,
+      apiEndpointsPath: config.get('swaggerApiEndpointsPath', 'lib/app/api_network/api_endpoints.dart'),
+      apiEndpointPrefix: config.get('swaggerApiEndpointPrefix', '$_v1'),
+      responseEnvelopeIgnoreFields: config.get<string[]>('swaggerResponseEnvelopeIgnoreFields', ['isSuccess', 'statusCode', 'code', 'message', 'totalRecord']),
     });
 
     const manifestUri = vscode.Uri.joinPath(featureRoot, '.dart_cleanforge', 'manifest.json');
@@ -119,9 +123,9 @@ export async function generateFeatureFromOpenApi(
       if (answer !== 'Continue anyway') return false;
     }
 
-    const targetPreview = await previewGenerationTargets(featureRoot, plan.files, manifest);
+    const targetPreview = await previewGenerationTargets(featureRoot, workspaceFolder.uri, plan.files, manifest);
     const operationPreview = selectedOperations.map((operation) => `${operation.method} ${operation.path}${operation.summary ? ` — ${operation.summary}` : ''}`).join('\n');
-    const filePreview = plan.files.map((file) => file.relativePath).join('\n');
+    const filePreview = plan.files.map((file) => displayGeneratedPath(file)).join('\n');
     const targetPreviewText = [
       `New files: ${targetPreview.created}`,
       `Managed files safe to update: ${targetPreview.updated}`,
@@ -130,7 +134,7 @@ export async function generateFeatureFromOpenApi(
       ...(targetPreview.conflicts.length > 0 ? [`Potential conflicts:\n${targetPreview.conflicts.join('\n')}`] : []),
       ...(targetPreview.notes.length > 0 ? [`Notes:\n${targetPreview.notes.join('\n')}`] : []),
     ].join('\n');
-    const warningPreview = plan.warnings.length > 0 ? `\n\nSchema/API warnings:\n${plan.warnings.join('\n')}` : '';
+    const warningPreview = formatWarningPreview(plan.warnings);
     const proceed = await vscode.window.showInformationMessage(
       `Generate ${plan.operationCount} selected API operation(s) in Feature "${featureName}"?`,
       {
@@ -141,7 +145,7 @@ export async function generateFeatureFromOpenApi(
       'Cancel',
     );
     if (proceed !== 'Generate Feature') return false;
-    const applied = await applyGenerationPlan(featureRoot, plan.files, manifest);
+    const applied = await applyGenerationPlan(featureRoot, workspaceFolder.uri, plan.files, manifest);
     const result = applied.summary;
     Object.assign(manifest, applied.manifest);
 
@@ -175,9 +179,12 @@ export async function generateFeatureFromOpenApi(
       `${result.conflicts.length} conflict(s) need review`,
     ].join(' · ');
     if (result.conflicts.length > 0 || plan.warnings.length > 0) {
+      const warningLines = plan.warnings.slice(0, 3);
+      const hiddenWarningCount = Math.max(0, plan.warnings.length - warningLines.length);
       const detail = [
         ...result.conflicts.map((item) => `Preserved: ${item}`),
-        ...plan.warnings,
+        ...warningLines,
+        ...(hiddenWarningCount > 0 ? [`${hiddenWarningCount} more warning(s) were omitted from this notification.`] : []),
       ].join('\n');
       await vscode.window.showWarningMessage(`${message}\n${detail}`);
     } else {
@@ -318,6 +325,7 @@ interface GenerationTargetPreview {
 
 async function previewGenerationTargets(
   featureRoot: vscode.Uri,
+  workspaceRoot: vscode.Uri,
   files: GeneratedFeatureFile[],
   manifest: GeneratedManifest,
 ): Promise<GenerationTargetPreview> {
@@ -326,7 +334,7 @@ async function previewGenerationTargets(
   if (rootStat && (rootStat.type & vscode.FileType.Directory) === 0) {
     throw new Error(`The Feature output path is an existing file, not a directory: ${featureRoot.fsPath}`);
   }
-  const controllerFile = files.find((file) => file.relativePath.includes('/controllers/'));
+  const controllerFile = files.find((file) => file.base !== 'workspace' && file.relativePath.includes('/controllers/'));
   const controllerUri = controllerFile ? vscode.Uri.joinPath(featureRoot, ...controllerFile.relativePath.split('/')) : undefined;
   const controllerAlreadyExists = controllerUri ? await uriExists(controllerUri) : false;
   if (controllerAlreadyExists) preview.notes.push('An existing Controller will be preserved. New UseCases will be registered in the Binding but not injected into that Controller.');
@@ -334,34 +342,51 @@ async function previewGenerationTargets(
   const seen = new Set<string>();
   for (const file of files) {
     validateRelativeOutputPath(file.relativePath);
-    if (seen.has(file.relativePath)) throw new Error(`The generation plan contains duplicate output path: ${file.relativePath}`);
-    seen.add(file.relativePath);
+    const targetKey = `${file.base ?? 'feature'}:${file.relativePath}`;
+    if (seen.has(targetKey)) throw new Error(`The generation plan contains duplicate output path: ${displayGeneratedPath(file)}`);
+    seen.add(targetKey);
+    const root = file.base === 'workspace' ? workspaceRoot : featureRoot;
     const segments = file.relativePath.split('/');
     for (let index = 1; index < segments.length; index += 1) {
-      const parent = vscode.Uri.joinPath(featureRoot, ...segments.slice(0, index));
+      const parent = vscode.Uri.joinPath(root, ...segments.slice(0, index));
       const parentStat = await statIfExists(parent);
       if (parentStat && (parentStat.type & vscode.FileType.Directory) === 0) {
         throw new Error(`A file already exists where a directory is required: ${parent.fsPath}`);
       }
     }
-    const uri = vscode.Uri.joinPath(featureRoot, ...segments);
+    const uri = vscode.Uri.joinPath(root, ...segments);
     const targetStat = await statIfExists(uri);
     if (!targetStat) {
+      if (file.strategy === 'apiEndpoints') {
+        throw new Error(`ApiEndpoints file was not found at ${file.relativePath}. Create it or change Dart CleanForge: Swagger Api Endpoints Path.`);
+      }
       preview.created += 1;
       continue;
     }
     if ((targetStat.type & vscode.FileType.Directory) !== 0) {
-      preview.conflicts.push(`${file.relativePath} — a directory already occupies the output path.`);
+      preview.conflicts.push(`${displayGeneratedPath(file)} — a directory already occupies the output path.`);
       preview.preserved += 1;
       continue;
     }
-    if (file.relativePath.includes('/controllers/')) {
+    if (file.base !== 'workspace' && file.relativePath.includes('/controllers/')) {
       preview.preserved += 1;
       continue;
     }
 
     const currentBytes = await vscode.workspace.fs.readFile(uri);
     const current = Buffer.from(currentBytes).toString('utf8');
+    if (file.strategy === 'apiEndpoints' && file.apiEndpointsPatch) {
+      const merged = mergeApiEndpointsSource(current, file.apiEndpointsPatch);
+      if (merged.error) {
+        preview.conflicts.push(`${displayGeneratedPath(file)} — ${merged.error}`);
+        preview.preserved += 1;
+      } else if (merged.content !== current) {
+        preview.merged += 1;
+      } else {
+        preview.preserved += 1;
+      }
+      continue;
+    }
     if (file.strategy === 'classMembers' && file.className && file.members && file.imports) {
       const merged = mergeDartClassMembers(
         current,
@@ -421,6 +446,7 @@ interface PendingWrite {
   content: Uint8Array;
   original?: Uint8Array;
   category: 'created' | 'updated' | 'merged';
+  root: vscode.Uri;
 }
 
 interface ApplyResult {
@@ -430,6 +456,7 @@ interface ApplyResult {
 
 async function applyGenerationPlan(
   featureRoot: vscode.Uri,
+  workspaceRoot: vscode.Uri,
   files: GeneratedFeatureFile[],
   currentManifest: GeneratedManifest,
 ): Promise<ApplyResult> {
@@ -437,7 +464,7 @@ async function applyGenerationPlan(
   const manifest = cloneManifest(currentManifest);
   const pendingWrites: PendingWrite[] = [];
   const memberSnapshots = new Map<string, { className: string; names: Set<string> }>();
-  const controllerFile = files.find((file) => file.relativePath.includes('/controllers/'));
+  const controllerFile = files.find((file) => file.base !== 'workspace' && file.relativePath.includes('/controllers/'));
   const controllerUri = controllerFile
     ? vscode.Uri.joinPath(featureRoot, ...controllerFile.relativePath.split('/'))
     : undefined;
@@ -452,27 +479,32 @@ async function applyGenerationPlan(
   // Preflight all targets and compute all merges before writing any file.
   for (const file of files) {
     validateRelativeOutputPath(file.relativePath);
-    if (seenPaths.has(file.relativePath)) {
-      throw new Error(`The generation plan contains the same output file more than once: ${file.relativePath}`);
+    const targetKey = `${file.base ?? 'feature'}:${file.relativePath}`;
+    if (seenPaths.has(targetKey)) {
+      throw new Error(`The generation plan contains the same output file more than once: ${displayGeneratedPath(file)}`);
     }
-    seenPaths.add(file.relativePath);
+    seenPaths.add(targetKey);
 
+    const root = file.base === 'workspace' ? workspaceRoot : featureRoot;
     const segments = file.relativePath.split('/');
     for (let index = 1; index < segments.length; index += 1) {
-      const parent = vscode.Uri.joinPath(featureRoot, ...segments.slice(0, index));
+      const parent = vscode.Uri.joinPath(root, ...segments.slice(0, index));
       const parentStat = await statIfExists(parent);
       if (parentStat && (parentStat.type & vscode.FileType.Directory) === 0) {
         throw new Error(`A file already exists where a directory is required: ${parent.fsPath}`);
       }
     }
 
-    const uri = vscode.Uri.joinPath(featureRoot, ...segments);
+    const uri = vscode.Uri.joinPath(root, ...segments);
     const targetStat = await statIfExists(uri);
     if (targetStat && (targetStat.type & vscode.FileType.Directory) !== 0) {
       throw new Error(`A directory already exists where a Dart file is expected: ${uri.fsPath}`);
     }
+    if (!targetStat && file.strategy === 'apiEndpoints') {
+      throw new Error(`ApiEndpoints file was not found at ${file.relativePath}. Create it or change Dart CleanForge: Swagger Api Endpoints Path.`);
+    }
 
-    if (targetStat && file.relativePath.includes('/controllers/')) {
+    if (targetStat && file.base !== 'workspace' && file.relativePath.includes('/controllers/')) {
       summary.preserved.push(file.relativePath);
       continue;
     }
@@ -486,6 +518,7 @@ async function applyGenerationPlan(
         relativePath: file.relativePath,
         content: Buffer.from(adjusted.content, 'utf8'),
         category: 'created',
+        root,
       });
       recordNewAggregateMetadata(manifest, adjusted);
       if (adjusted.strategy === 'classMembers' && adjusted.className && adjusted.members) {
@@ -499,6 +532,21 @@ async function applyGenerationPlan(
 
     const currentBytes = await vscode.workspace.fs.readFile(uri);
     const current = Buffer.from(currentBytes).toString('utf8');
+
+    if (file.strategy === 'apiEndpoints' && file.apiEndpointsPatch) {
+      const merged = mergeApiEndpointsSource(current, file.apiEndpointsPatch);
+      if (merged.error) {
+        summary.preserved.push(displayGeneratedPath(file));
+        summary.conflicts.push(`${displayGeneratedPath(file)} — ${merged.error}`);
+        continue;
+      }
+      if (merged.content !== current) {
+        pendingWrites.push({ uri, relativePath: displayGeneratedPath(file), content: Buffer.from(merged.content, 'utf8'), original: currentBytes, category: 'merged', root });
+      } else {
+        summary.preserved.push(displayGeneratedPath(file));
+      }
+      continue;
+    }
 
     if (file.strategy === 'classMembers' && file.className && file.members && file.imports) {
       const merged = mergeDartClassMembers(
@@ -523,7 +571,7 @@ async function applyGenerationPlan(
         memberSnapshots.set(file.relativePath, { className: file.className, names: new Set(changedMembers) });
       }
       if (merged.content !== current) {
-        pendingWrites.push({ uri, relativePath: file.relativePath, content: Buffer.from(merged.content, 'utf8'), original: currentBytes, category: 'merged' });
+        pendingWrites.push({ uri, relativePath: file.relativePath, content: Buffer.from(merged.content, 'utf8'), original: currentBytes, category: 'merged', root });
       } else {
         summary.preserved.push(file.relativePath);
       }
@@ -558,7 +606,7 @@ async function applyGenerationPlan(
       }
       recordMergedStatements(manifest, file.relativePath, plannedStatements, merged.added);
       if (merged.content !== current) {
-        pendingWrites.push({ uri, relativePath: file.relativePath, content: Buffer.from(merged.content, 'utf8'), original: currentBytes, category: 'merged' });
+        pendingWrites.push({ uri, relativePath: file.relativePath, content: Buffer.from(merged.content, 'utf8'), original: currentBytes, category: 'merged', root });
       } else {
         summary.preserved.push(file.relativePath);
       }
@@ -567,7 +615,7 @@ async function applyGenerationPlan(
 
     const lastGeneratedHash = manifest.generatedFiles[file.relativePath];
     if (file.strategy === 'managed' && isUnmodifiedGeneratedFile(hash(currentBytes), lastGeneratedHash)) {
-      pendingWrites.push({ uri, relativePath: file.relativePath, content: Buffer.from(file.content, 'utf8'), original: currentBytes, category: 'updated' });
+      pendingWrites.push({ uri, relativePath: file.relativePath, content: Buffer.from(file.content, 'utf8'), original: currentBytes, category: 'updated', root });
     } else {
       summary.preserved.push(file.relativePath);
       summary.conflicts.push(`${file.relativePath} — file is user-owned or has manual edits; it was not overwritten.`);
@@ -576,7 +624,7 @@ async function applyGenerationPlan(
 
   // Create directories only after every target has passed preflight.
   for (const write of pendingWrites) {
-    const parent = vscode.Uri.joinPath(featureRoot, ...write.relativePath.split('/').slice(0, -1));
+    const parent = vscode.Uri.joinPath(write.root, ...write.relativePath.replace(/^\[workspace\]\s*/, '').split('/').slice(0, -1));
     await vscode.workspace.fs.createDirectory(parent);
   }
 
@@ -672,6 +720,17 @@ function getMemberName(member: string): string | undefined {
 
 function getStatementIdentity(statement: string): string | undefined {
   return statement.match(/Get\.(?:lazyPut|put|putAsync)<([^>]+)>/)?.[1];
+}
+
+function displayGeneratedPath(file: GeneratedFeatureFile): string {
+  return file.base === 'workspace' ? `[workspace] ${file.relativePath}` : file.relativePath;
+}
+
+function formatWarningPreview(warnings: string[]): string {
+  if (warnings.length === 0) return '';
+  const visible = warnings.slice(0, 5);
+  const hidden = warnings.length - visible.length;
+  return `\n\nReview needed (${warnings.length}):\n${visible.join('\n')}${hidden > 0 ? `\n… ${hidden} more warning(s) hidden to keep this preview readable.` : ''}`;
 }
 
 function validateRelativeOutputPath(relativePath: string): void {

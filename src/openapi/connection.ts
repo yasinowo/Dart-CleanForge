@@ -2,10 +2,12 @@ import * as vscode from 'vscode';
 import {
   collectOpenApiSchemaSearchTerms,
   describeOpenApiSchemaType,
+  extractOpenApiSourceUrls,
   getOpenApiOperationDefinition,
   getOpenApiSchemaProperties,
   getOpenApiSchemas,
   getOpenApiSummary,
+  looksLikeHtmlDocument,
   OpenApiDocument,
   OpenApiOperationSummary,
   OpenApiSummary,
@@ -69,8 +71,8 @@ export async function connectOpenApi(
     if (sourceChoice.value === 'url') {
       const url = await vscode.window.showInputBox({
         title: 'Dart CleanForge — Swagger / OpenAPI URL',
-        prompt: 'Enter the direct URL of the OpenAPI JSON or YAML document (not the Swagger UI page).',
-        placeHolder: 'https://api.example.com/openapi.json',
+        prompt: 'Enter a Swagger UI page URL or a direct OpenAPI JSON/YAML URL. Dart CleanForge will resolve common Swagger UI configurations automatically.',
+        placeHolder: 'https://api.example.com/swagger/index.html or https://api.example.com/openapi.json',
         ignoreFocusOut: true,
         validateInput: validateSpecificationUrl,
       });
@@ -455,6 +457,82 @@ function showReadOnlyQuickPick(
 }
 
 async function fetchSpecification(url: string): Promise<string> {
+  return fetchSpecificationFromUrl(url, new Set<string>(), 0);
+}
+
+async function fetchSpecificationFromUrl(
+  url: string,
+  visited: Set<string>,
+  depth: number,
+): Promise<string> {
+  if (depth > 4) {
+    throw new Error('Swagger UI discovery followed too many nested configuration URLs. Use the direct OpenAPI JSON/YAML URL instead.');
+  }
+
+  const normalizedUrl = new URL(url).toString();
+  if (visited.has(normalizedUrl)) {
+    throw new Error('Swagger UI discovery encountered a circular configuration URL.');
+  }
+  visited.add(normalizedUrl);
+
+  const fetched = await fetchSourceText(normalizedUrl);
+
+  let parseError: Error;
+  try {
+    parseOpenApiDocument(fetched.body);
+    return fetched.body;
+  } catch (error) {
+    parseError = error instanceof Error ? error : new Error(String(error));
+  }
+
+  const candidates = extractOpenApiSourceUrls(fetched.body, fetched.finalUrl)
+    .filter((candidate) => !visited.has(candidate))
+    .slice(0, 12);
+
+  const candidateErrors: string[] = [];
+  for (const candidate of candidates) {
+    try {
+      return await fetchSpecificationFromUrl(candidate, visited, depth + 1);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      candidateErrors.push(message);
+    }
+  }
+
+  const htmlPage = looksLikeHtmlDocument(fetched.body)
+    || fetched.contentType.toLowerCase().includes('text/html');
+
+  if (htmlPage) {
+    if (candidates.length === 0) {
+      throw new Error(
+        'The URL points to a Swagger UI HTML page, but Dart CleanForge could not find the underlying OpenAPI JSON/YAML URL. ' +
+        'You can still paste the direct spec URL (for example /swagger/v1/swagger.json or /v3/api-docs).',
+      );
+    }
+
+    throw new Error(
+      'A Swagger UI page was detected and its configuration URLs were inspected, but none returned a valid Swagger/OpenAPI document. ' +
+      compactDiscoveryError(candidateErrors),
+    );
+  }
+
+  if (candidates.length > 0) {
+    throw new Error(
+      'The URL returned a Swagger configuration/initializer, but none of its referenced URLs contained a valid Swagger/OpenAPI document. ' +
+      compactDiscoveryError(candidateErrors),
+    );
+  }
+
+  throw parseError;
+}
+
+interface FetchedSourceText {
+  body: string;
+  finalUrl: string;
+  contentType: string;
+}
+
+async function fetchSourceText(url: string): Promise<FetchedSourceText> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
@@ -462,7 +540,7 @@ async function fetchSpecification(url: string): Promise<string> {
     const response = await fetch(url, {
       method: 'GET',
       headers: {
-        Accept: 'application/json, application/yaml, text/yaml, text/plain;q=0.9, */*;q=0.8',
+        Accept: 'application/json, application/yaml, text/yaml, text/plain, text/html;q=0.9, application/javascript;q=0.9, */*;q=0.8',
       },
       signal: controller.signal,
     });
@@ -483,7 +561,12 @@ async function fetchSpecification(url: string): Promise<string> {
     if (!body.trim()) {
       throw new Error('The specification URL returned an empty response.');
     }
-    return body;
+
+    return {
+      body,
+      finalUrl: response.url || url,
+      contentType: response.headers.get('content-type') ?? '',
+    };
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
       throw new Error('The request timed out after 20 seconds. Check the URL and try again.');
@@ -492,6 +575,11 @@ async function fetchSpecification(url: string): Promise<string> {
   } finally {
     clearTimeout(timeout);
   }
+}
+
+function compactDiscoveryError(errors: string[]): string {
+  const useful = [...new Set(errors.filter(Boolean))].slice(0, 2);
+  return useful.length > 0 ? `Last error: ${useful.join(' | ')}` : 'Use the direct OpenAPI JSON/YAML URL instead.';
 }
 
 function validateSpecificationUrl(value: string): string | undefined {
