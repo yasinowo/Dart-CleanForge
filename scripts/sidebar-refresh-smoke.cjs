@@ -153,6 +153,28 @@ function connection(title, operationPath, schemaName) {
   assert.match(renderedHtml, /Browse, search and inspect without generating anything/, 'Explorer must be presented independently from generation');
   assert.doesNotMatch(renderedHtml, /First API/, 'Sidebar must not stay one connection behind');
 
+  const ordered = connection('Ordering API', '/first', 'OrderingModel');
+  ordered.document.paths['/second'] = {
+    get: {
+      operationId: 'getSecond',
+      responses: {
+        '200': {
+          description: 'ok',
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/OrderingModel' } } },
+        },
+      },
+    },
+  };
+  ordered.summary.operations.push({ method: 'GET', path: '/second', operationId: 'getSecond', tags: [] });
+  state.set('dartCleanForge.openApiConnection', ordered);
+  state.set('dartCleanForge.sidebarSelectedOperations', ['GET /second']);
+  await provider.applyConnection(ordered);
+  const selectedApiIndex = renderedHtml.indexOf('data-key="GET /second"');
+  const unselectedApiIndex = renderedHtml.indexOf('data-key="GET /first"');
+  assert.ok(selectedApiIndex >= 0 && unselectedApiIndex >= 0, 'Both APIs must be present in the View');
+  assert.ok(selectedApiIndex < unselectedApiIndex, 'Selected APIs must be rendered before unselected APIs');
+  assert.match(renderedHtml, /function sortApiListBySelection\(\)/, 'Selection changes must re-sort the API list');
+
   // Also cover the case where a connection is applied before the webview is first resolved.
   const unopened = new CleanForgeSidebarProvider(context);
   const third = connection('Pre-open API', '/pre-open', 'PreOpenModel');

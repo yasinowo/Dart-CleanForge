@@ -482,8 +482,8 @@ assert.match(turnPlan.files.find((file) => file.relativePath === 'bindings/turn_
 assert.match(turnPlan.files.find((file) => file.relativePath === 'bindings/turn_binding.dart')?.content ?? '', /cancelTurnRequestsUseCase/);
 assert.match(turnPlan.files.find((file) => file.relativePath === 'presentation/controllers/turn_controller.dart')?.content ?? '', /cancelTurnRequestsUseCase/);
 
-assert.equal(turnPlan.files.filter((file) => file.relativePath === 'data/model/turn_list_model.dart').length, 1);
-assert.match(turnPlan.files.find((file) => file.relativePath === 'data/model/turn_list_model.dart')?.content ?? '', /class TurnListData \{/);
+assert.equal(turnPlan.files.filter((file) => file.relativePath === 'data/Models/turn_list_model.dart').length, 1);
+assert.match(turnPlan.files.find((file) => file.relativePath === 'data/Models/turn_list_model.dart')?.content ?? '', /class TurnListData \{/);
 assert.match(turnPlan.files.find((file) => file.relativePath === 'domain/entities/turn_list_entity.dart')?.content ?? '', /class TurnListDataEntity \{/);
 
 // The supplied CResponse unwraps a top-level `data` key, so generated getters must target that payload.
@@ -517,7 +517,9 @@ const responseEnvelopeRepository = responseEnvelopePlan.files.find((file) => fil
 assert.match(responseEnvelopeRepository, /Future<TurnListEntity> getTurnList/);
 assert.match(responseEnvelopeRepository, /innerData: response\.innerDataList/);
 assert.match(responseEnvelopeRepository, /Future<OptionalTurnListEntity\?> getOptionalTurnList/);
-assert.match(responseEnvelopeRepository, /response\.data is Map && !response\.data\.containsKey\('data'\)/);
+assert.match(responseEnvelopeRepository, /if \(response\.innerDataValue == null\) return null;/);
+assert.doesNotMatch(responseEnvelopeRepository, /response\.data/);
+assert.match(responseEnvelopeRepository, /final TurnListModel model = TurnListModel\.fromJson\([\s\S]*?innerData: response\.innerDataList/);
 
 const primitiveResponseDocument = parseOpenApiDocument(JSON.stringify({
   openapi: '3.0.3',
@@ -588,7 +590,7 @@ const allOfDocument = parseOpenApiDocument(JSON.stringify({
   } },
 }));
 const allOfPlan = generateOpenApiFeature(allOfDocument, getOpenApiSummary(allOfDocument).operations, { featureName: 'profile' });
-const allOfModel = allOfPlan.files.find((file) => file.relativePath === 'data/model/profile_model.dart')?.content ?? '';
+const allOfModel = allOfPlan.files.find((file) => file.relativePath === 'data/Models/profile_model.dart')?.content ?? '';
 assert.match(allOfModel, /final int id;/);
 assert.match(allOfModel, /final String name;/);
 assert.match(allOfModel, /final String\? createdAt;/);
@@ -858,7 +860,7 @@ assert.match(createUserProvider, /needToken: false/);
 assert.match(createUserRepositoryImpl, /param: param/);
 assert.match(createUserRepository, /Future<UserEntity> createUser\(\{\s+required UserParams param,\s+\}\)/);
 assert.doesNotMatch(createUserRepository, /ErrorResponseEntity/);
-const userResponseModel = requestBodyPlan.files.find((file) => file.relativePath === 'data/model/user_model.dart')?.content ?? '';
+const userResponseModel = requestBodyPlan.files.find((file) => file.relativePath === 'data/Models/user_model.dart')?.content ?? '';
 const userResponseEntity = requestBodyPlan.files.find((file) => file.relativePath === 'domain/entities/user_entity.dart')?.content ?? '';
 assert.match(userResponseModel, /Map<String, String>\? metadata/);
 assert.match(userResponseModel, /Map<String, UserProfilesValue>\? profiles/);
@@ -992,7 +994,7 @@ const reservedAndCollidingFieldsDocument = parseOpenApiDocument(JSON.stringify({
   },
 }));
 const reservedAndCollidingPlan = generateOpenApiFeature(reservedAndCollidingFieldsDocument, getOpenApiSummary(reservedAndCollidingFieldsDocument).operations, { featureName: 'fields' });
-const reservedAndCollidingModel = reservedAndCollidingPlan.files.find((file) => file.relativePath === 'data/model/get_fields_model.dart')?.content ?? '';
+const reservedAndCollidingModel = reservedAndCollidingPlan.files.find((file) => file.relativePath === 'data/Models/get_fields_model.dart')?.content ?? '';
 assert.match(reservedAndCollidingModel, /final String\? userId;/);
 assert.match(reservedAndCollidingModel, /final String\? userId2;/);
 assert.match(reservedAndCollidingModel, /final String\? classValue;/);
@@ -1095,7 +1097,7 @@ const customEnvelopePlan = generateOpenApiFeature(customEnvelopeDocument, getOpe
   featureName: 'result',
   responseEnvelopeIgnoreFields: ['statusCode', 'trace'],
 });
-const customEnvelopeModel = customEnvelopePlan.files.find((file) => file.relativePath === 'data/model/get_result_model.dart')?.content ?? '';
+const customEnvelopeModel = customEnvelopePlan.files.find((file) => file.relativePath === 'data/Models/get_result_model.dart')?.content ?? '';
 assert.match(customEnvelopeModel, /final String\? value;/);
 assert.doesNotMatch(customEnvelopeModel, /statusCode/);
 assert.doesNotMatch(customEnvelopeModel, /trace/);

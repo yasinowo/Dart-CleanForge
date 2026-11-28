@@ -9,6 +9,10 @@
 All notable changes to Dart CleanForge are documented in this file.
 
 ## Unreleased
+- Updated generated RepositoryImpl methods to rely on `response.innerDataValue` null checks for nullable payloads instead of inspecting `response.data` for a missing envelope key.
+- Changed the default generated Model directory from `data/model` to `data/Models` for both JSON and OpenAPI generation, including generated imports and project settings.
+- Pinned selected APIs to the top of the OpenAPI View list and kept their relative order stable as the selection changes.
+- Added regression coverage for the nullable RepositoryImpl output, `data/Models` paths, and selected-API ordering.
 - Improved API Runner discoverability: API Inspector now exposes a prominent **Try API** shortcut and a dedicated, highlighted Try API panel near the top of the inspector.
 - Clarified no-input operations with an explicit direct-execution message, renamed the primary action to **Execute request**, and added a one-click shortcut to manage the Bearer token.
 - Reworked Saved Requests into a clearly labeled preset card. Load/Delete stay disabled until a preset is selected, empty states explain how to save the first preset, and save/load/delete actions show inline feedback.

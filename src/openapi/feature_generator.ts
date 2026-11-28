@@ -75,7 +75,6 @@ interface OperationResponse {
   primitiveType?: PrimitiveDartType;
   mapValueType?: string;
   mapValueNullable?: boolean;
-  dataEnvelopeOptional?: boolean;
   innerDataGetter?: string;
   nullable?: boolean;
   modelBaseName?: string;
@@ -127,7 +126,7 @@ export function generateOpenApiFeature(
   for (const operation of operations) {
     if (operation.response.kind === 'model' && operation.response.parsedSchema && operation.response.modelBaseName) {
       const modelBase = operation.response.modelBaseName;
-      const modelPath = `data/model/${toSnakeCase(modelBase)}_model.dart`;
+      const modelPath = `data/Models/${toSnakeCase(modelBase)}_model.dart`;
       const entityPath = `domain/entities/${toSnakeCase(modelBase)}_entity.dart`;
       const generatorOptions: GeneratorOptions = {
         modelSuffix,
@@ -210,7 +209,7 @@ export function generateOpenApiFeature(
     ? [`import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `domain/entities/${toSnakeCase(operation.response.modelBaseName ?? '')}_entity.dart`)}';`]
     : [])).sort();
   const modelImports = unique(operations.filter((operation) => operation.response.kind === 'model')
-    .map((operation) => `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `data/model/${toSnakeCase(operation.response.modelBaseName ?? '')}_model.dart`)}';`)).sort();
+    .map((operation) => `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `data/Models/${toSnakeCase(operation.response.modelBaseName ?? '')}_model.dart`)}';`)).sort();
   const paramsImports = unique(operations.filter((operation) => operation.useParamsClass)
     .map((operation) => `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `param/${toSnakeCase(operationParamsBaseName(operation))}_param.dart`)}';`)).sort();
   const requestBodyImports = unique(operations.filter((operation) => !operation.useParamsClass && operation.requestBody?.bodyModelPath)
@@ -818,7 +817,6 @@ function buildResponse(
   let payloadSchemaInput: unknown = responsePayloadSchema(document, schema, responseEnvelopeIgnoreFields) ?? schema;
   let resolved = resolveOpenApiSchema(document, payloadSchemaInput) ?? resolveSchemaDeep(document, payloadSchemaInput);
   let nullableFromEnvelope = isRecord(outerSchema) && isSchemaNullable(outerSchema);
-  let dataEnvelopeOptional = false;
 
   // CResponse.innerDataValue unwraps a top-level `data` key. Generate against that exact payload schema.
   const outerRecord = isRecord(outerSchema) ? outerSchema : undefined;
@@ -829,26 +827,25 @@ function buildResponse(
     const dataIsRequired = Array.isArray(outerRecord.required) && outerRecord.required.includes('data');
     if (!dataIsRequired) {
       nullableFromEnvelope = true;
-      dataEnvelopeOptional = true;
-      warnings.push(`${summary.method} ${summary.path}: response envelope contains an optional top-level data field; the generated return type is nullable and checks for the missing envelope key.`);
+      warnings.push(`${summary.method} ${summary.path}: response envelope contains an optional top-level data field; the generated return type is nullable and checks the extracted inner data for null.`);
     }
     if (isRecord(resolved) && isSchemaNullable(resolved)) nullableFromEnvelope = true;
   }
 
   if (!isRecord(resolved)) {
     warnings.push(`${summary.method} ${summary.path}: response schema could not be resolved; generated a dynamic response.`);
-    return { kind: 'primitive', primitiveType: 'dynamic', innerDataGetter: 'innerDataValue', nullable: nullableFromEnvelope, dataEnvelopeOptional };
+    return { kind: 'primitive', primitiveType: 'dynamic', innerDataGetter: 'innerDataValue', nullable: nullableFromEnvelope };
   }
 
   const type = schemaType(resolved);
   const nullable = nullableFromEnvelope || isSchemaNullable(resolved);
   if (Array.isArray(resolved.oneOf) || Array.isArray(resolved.anyOf)) {
     warnings.push(`${summary.method} ${summary.path}: response uses oneOf/anyOf; generated it as dynamic and requires manual review.`);
-    return { kind: 'primitive', primitiveType: 'dynamic', innerDataGetter: 'innerDataValue', nullable, dataEnvelopeOptional };
+    return { kind: 'primitive', primitiveType: 'dynamic', innerDataGetter: 'innerDataValue', nullable };
   }
   if (type === 'union') {
     warnings.push(`${summary.method} ${summary.path}: response type is a multi-type JSON Schema union; it is exposed as dynamic.`);
-    return { kind: 'primitive', primitiveType: 'dynamic', innerDataGetter: 'innerDataValue', nullable, dataEnvelopeOptional };
+    return { kind: 'primitive', primitiveType: 'dynamic', innerDataGetter: 'innerDataValue', nullable };
   }
   if (type === 'object' && !hasSchemaProperties(resolved) && resolved.additionalProperties !== undefined) {
     const valueSchema = isRecord(resolved.additionalProperties) ? resolveSchemaDeep(document, resolved.additionalProperties) : undefined;
@@ -862,7 +859,6 @@ function buildResponse(
       mapValueType: supportedValueType ? rawValueType : 'dynamic',
       mapValueNullable: isRecord(valueSchema) ? isSchemaNullable(valueSchema) : true,
       nullable,
-      dataEnvelopeOptional,
     };
   }
   if (['string', 'integer', 'number', 'boolean'].includes(type ?? '')) {
@@ -878,7 +874,6 @@ function buildResponse(
       primitiveType,
       innerDataGetter: getter[primitiveType] ?? 'innerDataValue',
       nullable,
-      dataEnvelopeOptional,
     };
   }
 
@@ -888,7 +883,7 @@ function buildResponse(
   const parsedSchema = parseOpenApiResponseSchema(document, payloadSchemaInput, modelBaseName);
   if (!parsedSchema) {
     warnings.push(`${summary.method} ${summary.path}: response schema is not a supported object/array; generated a dynamic response.`);
-    return { kind: 'primitive', primitiveType: 'dynamic', innerDataGetter: 'innerDataValue', nullable, dataEnvelopeOptional };
+    return { kind: 'primitive', primitiveType: 'dynamic', innerDataGetter: 'innerDataValue', nullable };
   }
 
   return {
@@ -898,7 +893,6 @@ function buildResponse(
     entityClassName: `${modelBaseName}${entitySuffix}`,
     parsedSchema,
     nullable,
-    dataEnvelopeOptional,
   };
 }
 
@@ -1085,9 +1079,6 @@ function renderRepositoryImplMethod(operation: OperationInput, _featureName: str
     : operation.parameters.map((parameter) => `      ${parameter.dartName}: ${parameter.dartName},`).join('\n');
   const apiCall = `apiProvider.${operation.dartName}(${callArgs ? `\n${callArgs}\n    ` : ''})`;
   const responseCheck = '    if (!response.isSuccess) throw ApiException.fromResponse(response);';
-  const envelopeGuard = operation.response.dataEnvelopeOptional
-    ? "\n\n    if (response.data is Map && !response.data.containsKey('data')) return null;"
-    : '';
 
   if (operation.response.kind === 'void') {
     return `  @override\n  Future<void> ${operation.dartName}(${params}) async {\n    final CResponse response = await ${apiCall};\n\n${responseCheck}\n  }`;
@@ -1098,14 +1089,14 @@ function renderRepositoryImplMethod(operation: OperationInput, _featureName: str
       ? '\n\n    final Map<String, dynamic>? innerData = response.innerDataMapOrNull;\n    if (innerData == null) return null;'
       : '\n\n    final Map<String, dynamic> innerData = response.innerDataMap;';
     const valueExpression = mapValueExpression(mapValueType, operation.response.mapValueNullable === true, 'value');
-    return `  @override\n  Future<${returnType}> ${operation.dartName}(${params}) async {\n    final CResponse response = await ${apiCall};\n\n${responseCheck}${envelopeGuard}${mapDeclaration}\n\n    return innerData.map((key, value) => MapEntry(key, ${valueExpression}));\n  }`;
+    return `  @override\n  Future<${returnType}> ${operation.dartName}(${params}) async {\n    final CResponse response = await ${apiCall};\n\n${responseCheck}${mapDeclaration}\n\n    return innerData.map((key, value) => MapEntry(key, ${valueExpression}));\n  }`;
   }
   if (operation.response.kind === 'primitive') {
     const usesNullableMapGetter = operation.response.innerDataGetter === 'innerDataMapOrNull';
     const nullGuard = operation.response.nullable && !usesNullableMapGetter
       ? '\n\n    if (response.innerDataValue == null) return null;'
       : '';
-    return `  @override\n  Future<${returnType}> ${operation.dartName}(${params}) async {\n    final CResponse response = await ${apiCall};\n\n${responseCheck}${envelopeGuard}${nullGuard}\n\n    return response.${operation.response.innerDataGetter};\n  }`;
+    return `  @override\n  Future<${returnType}> ${operation.dartName}(${params}) async {\n    final CResponse response = await ${apiCall};\n\n${responseCheck}${nullGuard}\n\n    return response.${operation.response.innerDataGetter};\n  }`;
   }
   const modelClass = operation.response.modelClassName!;
   const getter = operation.response.parsedSchema?.rootKind === 'array' ? 'innerDataList' : 'innerDataMap';
@@ -1117,7 +1108,7 @@ function renderRepositoryImplMethod(operation: OperationInput, _featureName: str
   const innerDataExpression = operation.response.nullable && getter === 'innerDataMap'
     ? 'innerData'
     : `response.${getter}`;
-  return `  @override\n  Future<${returnType}> ${operation.dartName}(${params}) async {\n    final CResponse response = await ${apiCall};\n\n${responseCheck}${envelopeGuard}${nullableGuard}\n\n    final ${modelClass} model = ${modelClass}.fromJson(\n      innerData: ${innerDataExpression},\n    );\n\n    return model.toEntity();\n  }`;
+  return `  @override\n  Future<${returnType}> ${operation.dartName}(${params}) async {\n    final CResponse response = await ${apiCall};\n\n${responseCheck}${nullableGuard}\n\n    final ${modelClass} model = ${modelClass}.fromJson(\n      innerData: ${innerDataExpression},\n    );\n\n    return model.toEntity();\n  }`;
 }
 
 function mapValueExpression(type: string, nullable: boolean, variable: string): string {

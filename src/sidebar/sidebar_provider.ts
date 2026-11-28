@@ -650,7 +650,11 @@ document.getElementById('classicJson').addEventListener('click', () => vscode.po
     const favoriteKeys = new Set(this.getFavoriteKeys());
     const historyItems = this.getRunnerHistory();
     const savedRequests = this.getSavedRunnerRequests();
-    const operationHtml = data.operations.map((operation) => {
+    const orderedOperations = data.operations
+      .map((operation, index) => ({ operation, index }))
+      .sort((left, right) => Number(selected.has(right.operation.key)) - Number(selected.has(left.operation.key))
+        || left.index - right.index);
+    const operationHtml = orderedOperations.map(({ operation, index }) => {
       const checked = selected.has(operation.key) ? ' checked' : '';
       const favorite = favoriteKeys.has(operation.key);
       const tags = operation.tags.length > 0
@@ -660,7 +664,7 @@ document.getElementById('classicJson').addEventListener('click', () => vscode.po
         ? `<div class="muted mono operation-id">${escapeHtml(operation.operationId)}</div>`
         : '';
       const summary = operation.summary ? `<div class="summary">${escapeHtml(operation.summary)}</div>` : '';
-      return `<div class="operation item-filter" data-search="${escapeAttribute(operation.searchText)}" data-method="${escapeAttribute(operation.method)}" data-tags="${escapeAttribute(operation.tags.join('|'))}" data-key="${escapeAttribute(operation.key)}">
+      return `<div class="operation item-filter" data-search="${escapeAttribute(operation.searchText)}" data-method="${escapeAttribute(operation.method)}" data-tags="${escapeAttribute(operation.tags.join('|'))}" data-key="${escapeAttribute(operation.key)}" data-order="${index}">
         <input class="api-check" type="checkbox" value="${escapeAttribute(operation.key)}" aria-label="Select ${escapeAttribute(operation.key)} for generation"${checked}>
         <button class="favorite-action${favorite ? ' is-favorite' : ''}" type="button" data-operation-key="${escapeAttribute(operation.key)}" aria-label="${favorite ? 'Remove from favorites' : 'Add to favorites'}">${favorite ? '★' : '☆'}</button>
         <button class="item-main operation-open" type="button" data-operation-key="${escapeAttribute(operation.key)}">
@@ -845,9 +849,23 @@ function saveViewState() {
 
 function sendSelection() {
   const keys = selectedKeys();
+  sortApiListBySelection();
   document.getElementById('selectedCount').textContent = String(keys.length);
   document.getElementById('generate').disabled = keys.length === 0;
   vscode.postMessage({type:'selectionChanged', keys});
+}
+
+function sortApiListBySelection() {
+  const list = document.getElementById('apiList');
+  if (!list) return;
+  const rows = Array.from(list.querySelectorAll('.operation'));
+  rows.sort((left, right) => {
+    const leftSelected = Boolean(left.querySelector('.api-check')?.checked);
+    const rightSelected = Boolean(right.querySelector('.api-check')?.checked);
+    return Number(rightSelected) - Number(leftSelected)
+      || Number(left.dataset.order || 0) - Number(right.dataset.order || 0);
+  });
+  rows.forEach(row => list.appendChild(row));
 }
 
 function collectRunnerSnapshot(key) {
@@ -1276,6 +1294,7 @@ if (typeof persisted.search === 'string') search.value = persisted.search;
 if (typeof persisted.method === 'string' && Array.from(methodFilter.options).some(option => option.value === persisted.method)) methodFilter.value = persisted.method;
 if (typeof persisted.tag === 'string' && Array.from(tagFilter.options).some(option => option.value === persisted.tag)) tagFilter.value = persisted.tag;
 if (favoritesOnly && persisted.favoritesOnly === true) favoritesOnly.checked = true;
+sortApiListBySelection();
 applyFilter();
 updateFavoriteUi();
 renderHistory();
