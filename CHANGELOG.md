@@ -1,3 +1,8 @@
+## Unreleased
+
+- Generate feature-specific screen files and matching snake_case screen classes for JSON and Swagger flows.
+- Pass request payloads through `_requester.request(body: ...)` instead of placing them inside `DioConfig`.
+
 # Changelog
 
 ## 0.6.1
@@ -9,6 +14,23 @@
 All notable changes to Dart CleanForge are documented in this file.
 
 ## Unreleased
+- Added response previews directly to API Inspector, without requiring Try API: documented OpenAPI/Swagger examples are shown first, and representative JSON is generated from response schemas when no example is supplied. Preview samples are labeled as documented or generated, support copy, and are clearly distinguished from live server responses.
+- Added regression coverage for OpenAPI 3 inline and referenced examples, schema-derived previews, Swagger 2 response examples, and empty-body responses.
+- Included the existing Swagger UI URL-resolution smoke test in the main `npm test` sequence so the complete regression command covers direct OpenAPI documents and Swagger UI entry points.
+- Reorganized API Inspector so endpoint metadata and OpenAPI documentation appear before the Try API form; added collapsible Parameters, Request body, Responses, Related models, and Model detail sections with item counts.
+- Improved parameter and response readability with clearer required markers, content-type details, and distinct 2xx/4xx/5xx response badges.
+- Added inline Try API preflight feedback for missing required parameters, missing required bodies, and malformed JSON request bodies; invalid fields are highlighted and focused before a request is sent.
+- Clarified request execution state with an explicit Executing label, accessible busy/status announcements, and clearer completion/failure feedback.
+- Added regression assertions for Inspector sections, inline request validation, and execution-state feedback without changing the API Runner request pipeline or generated Dart output.
+- Added a focused smoke test for required-parameter checks, required request bodies, and invalid JSON feedback.
+- Improved API Explorer selection feedback with visible/selected counts, disabled action states, and clear empty states when API or Model filters return no results.
+- Added method-specific HTTP badges, clearer keyboard focus, and accessible tab/selection announcements without changing the Explorer's existing workflows.
+- Generated presentation screen file names from the Feature name for both JSON and Swagger generation.
+- Refined the sidebar connection summary with a clearer title/source hierarchy, compact API/Model/Tag counters, and grouped connection actions.
+- Collapsed API Runner and Generator settings by default so the OpenAPI Explorer is easier to reach while all existing settings remain available.
+- Reduced the visual weight of the classic JSON shortcut and improved the fixed generation bar with a live, singular/plural selection label and an explicit empty-selection prompt.
+- Improved keyboard focus visibility, narrow-sidebar wrapping, and spacing without changing existing generator or API Runner behavior.
+- Added sidebar regression assertions for the updated layout and default collapsed settings.
 - Updated generated RepositoryImpl methods to rely on `response.innerDataValue` null checks for nullable payloads instead of inspecting `response.data` for a missing envelope key.
 - Changed the default generated Model directory from `data/model` to `data/Models` for both JSON and OpenAPI generation, including generated imports and project settings.
 - Pinned selected APIs to the top of the OpenAPI View list and kept their relative order stable as the selection changes.
@@ -36,7 +58,7 @@ All notable changes to Dart CleanForge are documented in this file.
 - Kept the package version at `0.6.0`.
 
 - Moved Swagger-generated Provider URLs to the project `ApiEndpoints` registry. The generator now safely adds the Feature accessor/class and only missing endpoint members to the configurable `lib/app/api_network/api_endpoints.dart` target; existing manual endpoint members are preserved.
-- Changed JSON object request bodies to flow through generated Params into the API Provider, where `DioConfig.data` is built from explicit JSON keys and `param.<field>` values instead of passing a raw `Map<String, dynamic>` body. Swagger request cancellation keys are normalized to kebab-case as well.
+- Flattened JSON object request bodies into generated Params and passed the resulting payload as `_requester.request(body: ...)`, outside `DioConfig`. Swagger request cancellation keys are normalized to kebab-case as well.
 - Added configurable response-envelope metadata ignores, defaulting to `isSuccess`, `statusCode`, `code`, `message`, and `totalRecord`, and applied the same payload selection to warning analysis.
 - Reduced OpenAPI warning noise by suppressing normal security-requirement and enum-as-primitive notices; previews now show only the first actionable warnings with the remaining count collapsed.
 - Kept the package version at `0.6.0`.

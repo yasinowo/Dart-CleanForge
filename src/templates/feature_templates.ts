@@ -1,3 +1,5 @@
+import { toSnakeCase } from '../generator/naming';
+
 export interface FeatureTemplateOptions {
   featureClassName: string;
   modelClassName: string;
@@ -29,6 +31,7 @@ export function renderFeatureTemplates(options: FeatureTemplateOptions): Feature
   } = options;
 
   const useCaseClassName = `${featureClassName}Get${modelClassName}Usecase`;
+  const screenClassName = `${toSnakeCase(featureClassName)}_screen`;
 
   return [
     {
@@ -69,8 +72,8 @@ export function renderFeatureTemplates(options: FeatureTemplateOptions): Feature
       content: [
         "import 'package:flutter/material.dart';",
         '',
-        `class ${featureClassName}View extends StatelessWidget {`,
-        `  const ${featureClassName}View({super.key});`,
+        `class ${screenClassName} extends StatelessWidget {`,
+        `  const ${screenClassName}({super.key});`,
         '',
         '  @override',
         '  Widget build(BuildContext context) {',

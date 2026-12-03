@@ -305,7 +305,7 @@ export function generateOpenApiFeature(
       strategy: 'managed',
     },
     {
-      relativePath: `presentation/views/${featureName}_view.dart`,
+      relativePath: `presentation/screen/${toSnakeCase(featureClassName)}_screen.dart`,
       content: renderView(featureClassName),
       strategy: 'managed',
     },
@@ -944,21 +944,24 @@ function renderProviderMethod(operation: OperationInput, featureName: string): s
   const configArgs = [
     `        method: Method.${operationMethod(operation)},`,
     `        urlPath: ${urlPath},`,
-    ...(bodyFields.length > 0 ? [`        data: {\n${bodyFields.map((parameter) => renderBodyFieldEntry(operation, parameter)).join('\n')}\n        },`] : []),
-    ...(rawBody ? [`        data: ${operationParameterExpression(operation, rawBody)},`] : []),
     ...(headers.length > 0 ? [`        headers: { ${headers.map((parameter) => {
       const value = operationParameterExpression(operation, parameter);
       return `${parameter.required ? '' : `if (${value} != null) `}'${escapeDart(parameter.name)}': ${headerParameterValueExpression(parameter, value)},`;
     }).join(' ')} },`] : []),
   ];
+  const requestBodyArgument = bodyFields.length > 0
+    ? `\n      body: {\n${bodyFields.map((parameter) => renderBodyFieldEntry(operation, parameter)).join('\n')}\n      },`
+    : rawBody
+      ? `\n      body: ${operationParameterExpression(operation, rawBody)},`
+      : '';
   const requestOptions = operation.needToken === false ? '\n      needToken: false,' : '';
-  return `${signature} async {\n    return _requester.request(\n      key: '${escapeDart(operation.requestKey)}',\n      dioConfig: DioConfig(\n${configArgs.join('\n')}\n      ),${requestOptions}\n    );\n  }`;
+  return `${signature} async {\n    return _requester.request(\n      key: '${escapeDart(operation.requestKey)}',\n      dioConfig: DioConfig(\n${configArgs.join('\n')}\n      ),${requestBodyArgument}${requestOptions}\n    );\n  }`;
 }
 
 function renderBodyFieldEntry(operation: OperationInput, parameter: OperationParameter): string {
   const value = operationParameterExpression(operation, parameter);
   const guard = parameter.required || parameter.defaultValue !== undefined ? '' : `if (${value} != null) `;
-  return `          ${guard}'${escapeDart(parameter.name)}': ${value},`;
+  return `        ${guard}'${escapeDart(parameter.name)}': ${value},`;
 }
 
 function operationParameterExpression(operation: OperationInput, parameter: OperationParameter): string {
@@ -1276,7 +1279,8 @@ function renderController(featureClassName: string, operations: OperationInput[]
 }
 
 function renderView(featureClassName: string): string {
-  return `import 'package:flutter/material.dart';\n\nclass ${featureClassName}View extends StatelessWidget {\n  const ${featureClassName}View({super.key});\n\n  @override\n  Widget build(BuildContext context) {\n    return const SizedBox.shrink();\n  }\n}\n`;
+  const screenClassName = `${toSnakeCase(featureClassName)}_screen`;
+  return `import 'package:flutter/material.dart';\n\nclass ${screenClassName} extends StatelessWidget {\n  const ${screenClassName}({super.key});\n\n  @override\n  Widget build(BuildContext context) {\n    return const SizedBox.shrink();\n  }\n}\n`;
 }
 
 function repositoryParameter(operation: OperationInput): string {

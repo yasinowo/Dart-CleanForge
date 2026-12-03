@@ -26,12 +26,21 @@ export interface SidebarRequestBodyItem {
   generatedExample?: string;
 }
 
+export interface SidebarResponseExampleItem {
+  contentType: string;
+  name?: string;
+  summary?: string;
+  value: string;
+  source: 'documented' | 'generated';
+}
+
 export interface SidebarResponseItem {
   status: string;
   type: string;
   description?: string;
   contentTypes: string[];
   schemaNames: string[];
+  examples: SidebarResponseExampleItem[];
 }
 
 export interface SidebarOperationReferenceItem {
@@ -365,16 +374,183 @@ function getOperationResponses(
       const description = typeof response.description === 'string' && response.description.trim()
         ? response.description.trim()
         : undefined;
+      const contentTypes = isRecord(response.content)
+        ? Object.keys(response.content)
+        : isRecord(response.examples)
+          ? Object.keys(response.examples)
+          : getSwagger2Produces(document, definition);
       return {
         status,
         type: types.join(' | ') || (schemaNames.join(' | ') || 'no body'),
         ...(description ? { description } : {}),
-        contentTypes: isRecord(response.content) ? Object.keys(response.content) : [],
+        contentTypes,
         schemaNames,
+        examples: getResponseExamples(document, response, contentTypes),
       };
     })
     .sort((left, right) => responseStatusOrder(left.status) - responseStatusOrder(right.status)
       || left.status.localeCompare(right.status));
+}
+
+function getResponseExamples(
+  document: OpenApiDocument,
+  response: Record<string, unknown>,
+  fallbackContentTypes: string[],
+): SidebarResponseExampleItem[] {
+  const result: SidebarResponseExampleItem[] = [];
+  const content = isRecord(response.content) ? response.content : undefined;
+
+  if (content) {
+    for (const [contentType, rawMedia] of Object.entries(content)) {
+      if (!isRecord(rawMedia)) continue;
+      const documented = getMediaTypeExamples(document, rawMedia, contentType);
+      if (documented.length > 0) {
+        result.push(...documented);
+        continue;
+      }
+
+      const schema = rawMedia.schema;
+      const explicitSchemaExample = getExplicitSchemaExample(document, schema);
+      if (explicitSchemaExample !== undefined) {
+        result.push({
+          contentType,
+          name: 'Schema example',
+          value: formatResponseExample(explicitSchemaExample, contentType),
+          source: 'documented',
+        });
+        continue;
+      }
+
+      if (isJsonMediaType(contentType)) {
+        const generated = generateSchemaExample(document, schema, 0, new Set<string>(), true);
+        if (generated !== undefined) {
+          result.push({
+            contentType,
+            name: 'Generated preview',
+            value: formatResponseExample(generated, contentType),
+            source: 'generated',
+          });
+        }
+      }
+    }
+    return result.slice(0, 5);
+  }
+
+  // Swagger 2 stores response samples in a media-type keyed `examples` map.
+  if (isRecord(response.examples)) {
+    for (const [contentType, value] of Object.entries(response.examples)) {
+      result.push({
+        contentType,
+        name: 'Documented example',
+        value: formatResponseExample(value, contentType),
+        source: 'documented',
+      });
+    }
+    if (result.length > 0) return result.slice(0, 5);
+  }
+
+  // Swagger 2 places the response schema directly on the response object.
+  if (response.schema !== undefined) {
+    const contentTypes = fallbackContentTypes.length > 0 ? fallbackContentTypes : ['application/json'];
+    const explicitSchemaExample = getExplicitSchemaExample(document, response.schema);
+    for (const contentType of contentTypes) {
+      if (explicitSchemaExample !== undefined) {
+        result.push({
+          contentType,
+          name: 'Schema example',
+          value: formatResponseExample(explicitSchemaExample, contentType),
+          source: 'documented',
+        });
+      } else if (isJsonMediaType(contentType)) {
+        const generated = generateSchemaExample(document, response.schema, 0, new Set<string>(), true);
+        if (generated !== undefined) {
+          result.push({
+            contentType,
+            name: 'Generated preview',
+            value: formatResponseExample(generated, contentType),
+            source: 'generated',
+          });
+        }
+      }
+    }
+  }
+
+  return result.slice(0, 5);
+}
+
+function getMediaTypeExamples(
+  document: OpenApiDocument,
+  media: Record<string, unknown>,
+  contentType: string,
+): SidebarResponseExampleItem[] {
+  if (media.example !== undefined) {
+    return [{
+      contentType,
+      name: 'Example',
+      value: formatResponseExample(media.example, contentType),
+      source: 'documented',
+    }];
+  }
+
+  if (!isRecord(media.examples)) return [];
+  const result: SidebarResponseExampleItem[] = [];
+  for (const [name, rawExample] of Object.entries(media.examples).slice(0, 5)) {
+    const example = resolveRecord(document, rawExample);
+    const value = example && Object.prototype.hasOwnProperty.call(example, 'value')
+      ? example.value
+      : (!isRecord(rawExample) ? rawExample : undefined);
+    if (value === undefined) continue;
+    const summary = example && typeof example.summary === 'string' ? example.summary : undefined;
+    result.push({
+      contentType,
+      name,
+      ...(summary ? { summary } : {}),
+      value: formatResponseExample(value, contentType),
+      source: 'documented',
+    });
+  }
+  return result;
+}
+
+function getExplicitSchemaExample(
+  document: OpenApiDocument,
+  input: unknown,
+  visitedRefs = new Set<string>(),
+): unknown {
+  if (!isRecord(input)) return undefined;
+  const direct = firstDefinedExample(input);
+  if (direct !== undefined) return direct;
+  if (Array.isArray(input.examples) && input.examples.length > 0) return input.examples[0];
+
+  if (typeof input.$ref === 'string') {
+    if (visitedRefs.has(input.$ref)) return undefined;
+    visitedRefs.add(input.$ref);
+    return getExplicitSchemaExample(document, resolveReference(document, input.$ref), visitedRefs);
+  }
+
+  for (const composition of ['allOf', 'oneOf', 'anyOf']) {
+    const parts = input[composition];
+    if (!Array.isArray(parts)) continue;
+    for (const part of parts) {
+      const example = getExplicitSchemaExample(document, part, new Set(visitedRefs));
+      if (example !== undefined) return example;
+    }
+  }
+  return undefined;
+}
+
+function isJsonMediaType(contentType: string): boolean {
+  return /(?:^|\+)json(?:\s*;|$)/i.test(contentType) || /json/i.test(contentType);
+}
+
+function formatResponseExample(value: unknown, contentType: string): string {
+  if (!isJsonMediaType(contentType) && typeof value === 'string') return value;
+  try {
+    const formatted = JSON.stringify(value, null, 2);
+    return formatted === undefined ? String(value) : formatted;
+  } catch {
+    return String(value);
+  }
 }
 
 function getFirstContentSchema(content: unknown): unknown {
@@ -394,6 +570,11 @@ function getContentSchemas(content: unknown): unknown[] {
 function getSwagger2Consumes(document: OpenApiDocument, definition: Record<string, unknown>): string[] {
   const consumes = Array.isArray(definition.consumes) ? definition.consumes : document.consumes;
   return Array.isArray(consumes) ? consumes.filter((value): value is string => typeof value === 'string') : [];
+}
+
+function getSwagger2Produces(document: OpenApiDocument, definition: Record<string, unknown>): string[] {
+  const produces = Array.isArray(definition.produces) ? definition.produces : document.produces;
+  return Array.isArray(produces) ? produces.filter((value): value is string => typeof value === 'string') : [];
 }
 
 function collectSchemaReferenceNames(
@@ -566,11 +747,25 @@ function generateSchemaExample(
     return result;
   }
 
+  if (schema.additionalProperties !== undefined) {
+    const value = isRecord(schema.additionalProperties)
+      ? generateSchemaExample(document, schema.additionalProperties, depth + 1, new Set(visitedRefs), preferExplicit)
+      : 'value';
+    return value === undefined ? {} : { key: value };
+  }
+
   switch (schema.type) {
+    case 'object': return {};
     case 'integer': return 0;
     case 'number': return 0;
     case 'boolean': return false;
-    case 'string': return schema.format === 'date-time' ? '2026-01-01T00:00:00Z' : 'string';
+    case 'string':
+      if (schema.format === 'date-time') return '2026-01-01T00:00:00Z';
+      if (schema.format === 'date') return '2026-01-01';
+      if (schema.format === 'email') return 'user@example.com';
+      if (schema.format === 'uuid') return '00000000-0000-4000-8000-000000000001';
+      if (schema.format === 'uri' || schema.format === 'url') return 'https://example.com/resource';
+      return 'string';
     default: return undefined;
   }
 }

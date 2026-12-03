@@ -379,7 +379,7 @@ function readSettings(): ExtensionSettings {
     repositoryImplPath: config.get('repositoryImplPath', 'data/repositories_impl'),
     repositoryPath: config.get('repositoryPath', 'domain/repositories'),
     useCasePath: config.get('useCasePath', 'domain/usecases'),
-    viewPath: config.get('viewPath', 'presentation/view'),
+    viewPath: config.get('viewPath', 'presentation/screen'),
     controllerPath: config.get('controllerPath', 'presentation/controller'),
     useCaseBaseImport: config.get('useCaseBaseImport', '../../../../core/usecase/usecase.dart'),
     generateFeatureStructure: config.get('generateFeatureStructure', true),
@@ -593,7 +593,7 @@ async function buildFeatureTemplateTargets(
     repositoryImpl: repositoryImplUri,
     repository: repositoryUri,
     useCase: useCaseUri,
-    view: vscode.Uri.joinPath(output.viewDirectory, `${featureName}_view.dart`),
+    view: vscode.Uri.joinPath(output.viewDirectory, `${toSnakeCase(toPascalCase(featureName))}_screen.dart`),
     controller: vscode.Uri.joinPath(
       output.controllerDirectory,
       `${featureName}_controller.dart`,

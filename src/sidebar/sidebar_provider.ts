@@ -705,20 +705,28 @@ document.getElementById('classicJson').addEventListener('click', () => vscode.po
 </head>
 <body data-has-runner-token="${this.hasSavedBearerToken ? 'true' : 'false'}">
 <main class="page connected">
-  <section class="connection-card">
-    <div class="connection-line"><span class="status-dot"></span><strong>${escapeHtml(data.title)}</strong></div>
-    <div class="muted small">${escapeHtml(data.specificationVersion)} · API ${escapeHtml(data.apiVersion)}</div>
-    <div class="muted small truncate" title="${escapeAttribute(sourceLabel)}">${escapeHtml(sourceLabel)}</div>
-    <div class="stats"><span>${data.operations.length} APIs</span><span>${data.schemas.length} Models</span><span>${data.tags.length} Tags</span></div>
-    <div class="muted tiny">Updated ${escapeHtml(importedAt)}</div>
-    <div class="toolbar">
-      <button class="secondary compact" id="refresh">↻ Refresh</button>
-      <button class="secondary compact" id="connect">Change source</button>
+  <section class="connection-card" aria-label="OpenAPI connection">
+    <div class="connection-header">
+      <div class="connection-identity">
+        <div class="connection-line"><span class="status-dot" aria-hidden="true"></span><strong title="${escapeAttribute(data.title)}">${escapeHtml(data.title)}</strong></div>
+        <div class="connection-meta"><span>${escapeHtml(data.specificationVersion)}</span><span aria-hidden="true">·</span><span>API ${escapeHtml(data.apiVersion)}</span></div>
+      </div>
+      <div class="toolbar">
+        <button class="secondary compact" id="refresh" title="Refresh OpenAPI document">↻ Refresh</button>
+        <button class="secondary compact" id="connect" title="Connect a different OpenAPI document">Change source</button>
+      </div>
     </div>
+    <div class="connection-source" title="${escapeAttribute(sourceLabel)}"><span class="eyebrow">SOURCE</span><span class="mono truncate">${escapeHtml(sourceLabel)}</span></div>
+    <div class="stats" aria-label="OpenAPI document summary">
+      <div class="stat"><strong>${data.operations.length}</strong><span>APIs</span></div>
+      <div class="stat"><strong>${data.schemas.length}</strong><span>Models</span></div>
+      <div class="stat"><strong>${data.tags.length}</strong><span>Tags</span></div>
+    </div>
+    <div class="connection-updated">Updated ${escapeHtml(importedAt)}</div>
   </section>
 
-  <section class="quick-actions">
-    <button class="secondary wide" id="classicJson">{} Generate from JSON value</button>
+  <section class="quick-actions" aria-label="Other generators">
+    <button class="secondary compact" id="classicJson">{} Generate from JSON value</button>
   </section>
 
   ${runnerSettingsHtml(this.readRunnerBaseUrl(connection), this.hasSavedBearerToken)}
@@ -730,35 +738,43 @@ document.getElementById('classicJson').addEventListener('click', () => vscode.po
       <div><strong>OpenAPI Explorer</strong><div class="muted tiny">Browse, search and inspect without generating anything.</div></div>
     </div>
     <input id="search" class="search" type="search" placeholder="Search API, path, model, field, response…" autocomplete="off">
-    <div class="tabs" role="tablist">
-      <button class="tab active" data-tab="apis">APIs <span class="count">${data.operations.length}</span></button>
-      <button class="tab" data-tab="models">Models <span class="count">${data.schemas.length}</span></button>
-      <button class="tab" data-tab="inspector">Inspector</button>
-      <button class="tab" data-tab="history">History <span class="count" id="historyCount">${historyItems.length}</span></button>
+    <div class="tabs" role="tablist" aria-label="OpenAPI workspace">
+      <button class="tab active" id="tab-apis" role="tab" aria-selected="true" aria-controls="apis" data-tab="apis">APIs <span class="count">${data.operations.length}</span></button>
+      <button class="tab" id="tab-models" role="tab" aria-selected="false" aria-controls="models" tabindex="-1" data-tab="models">Models <span class="count">${data.schemas.length}</span></button>
+      <button class="tab" id="tab-inspector" role="tab" aria-selected="false" aria-controls="inspector" tabindex="-1" data-tab="inspector">Inspector</button>
+      <button class="tab" id="tab-history" role="tab" aria-selected="false" aria-controls="history" tabindex="-1" data-tab="history">History <span class="count" id="historyCount">${historyItems.length}</span></button>
     </div>
 
-    <div id="apis" class="tab-panel active">
+    <div id="apis" class="tab-panel active" role="tabpanel" aria-labelledby="tab-apis">
       <div class="filters">
         <select id="methodFilter" class="filter-select" aria-label="Filter by HTTP method"><option value="">All methods</option>${methodOptions}</select>
         <select id="tagFilter" class="filter-select" aria-label="Filter by tag"><option value="">All tags</option>${tagOptions}</select>
       </div>
       <label class="favorites-filter"><input id="favoritesOnly" type="checkbox"> ★ Favorites only</label>
-      <div class="list-actions">
-        <span class="muted tiny" id="apiVisibleCount"></span>
+      <div class="list-actions api-list-actions" aria-label="API selection actions">
+        <span class="muted tiny" id="apiVisibleCount" aria-live="polite"></span>
         <span class="grow"></span>
-        <button class="link-button" id="resetFilters">Reset filters</button>
-        <button class="link-button" id="selectVisible">Select visible</button>
-        <button class="link-button" id="clearSelection">Clear</button>
+        <button class="link-button" id="resetFilters" type="button">Reset filters</button>
+        <button class="link-button" id="selectVisible" type="button">Select visible</button>
+        <button class="link-button" id="clearSelection" type="button"${selected.size === 0 ? ' disabled' : ''}>Clear selection</button>
       </div>
-      <div id="apiList" class="list">${operationHtml || '<div class="muted empty-list">No API operations found.</div>'}</div>
+      <div id="apiList" class="list">${operationHtml}</div>
+      <div id="apiEmptyState" class="muted empty-list filter-empty" role="status" hidden>
+        <strong>${data.operations.length === 0 ? 'No API operations found.' : 'No APIs match these filters.'}</strong>
+        <span>${data.operations.length === 0 ? 'The connected document does not contain any operations.' : 'Try another search, method or tag, or reset the filters.'}</span>
+      </div>
     </div>
 
-    <div id="models" class="tab-panel">
-      <div class="list-actions"><span class="muted tiny" id="modelVisibleCount"></span></div>
-      <div id="modelList" class="list model-list">${schemaHtml || '<div class="muted empty-list">No models found.</div>'}</div>
+    <div id="models" class="tab-panel" role="tabpanel" aria-labelledby="tab-models">
+      <div class="list-actions"><span class="muted tiny" id="modelVisibleCount" aria-live="polite"></span></div>
+      <div id="modelList" class="list model-list">${schemaHtml}</div>
+      <div id="modelEmptyState" class="muted empty-list filter-empty" role="status" hidden>
+        <strong>${data.schemas.length === 0 ? 'No models found.' : 'No models match this search.'}</strong>
+        <span>${data.schemas.length === 0 ? 'The connected document does not define reusable schemas.' : 'Try a different search term.'}</span>
+      </div>
     </div>
 
-    <div id="inspector" class="tab-panel">
+    <div id="inspector" class="tab-panel" role="tabpanel" aria-labelledby="tab-inspector">
       <div id="inspectorEmpty" class="inspector-empty">
         <div class="brand-mark small-mark">◇</div>
         <strong>Inspect an API or Model</strong>
@@ -767,7 +783,7 @@ document.getElementById('classicJson').addEventListener('click', () => vscode.po
       <div id="inspectorContent"></div>
     </div>
 
-    <div id="history" class="tab-panel">
+    <div id="history" class="tab-panel" role="tabpanel" aria-labelledby="tab-history">
       <div class="history-help muted tiny">Load puts the request values back into Try API without sending. Run again sends the request immediately. Tokens are never stored in history.</div>
       <div class="list-actions"><span class="muted tiny">Recent API Runner requests</span><span class="grow"></span><button class="link-button" id="clearHistory">Clear history</button></div>
       <div id="historyList" class="history-list"></div>
@@ -776,7 +792,7 @@ document.getElementById('classicJson').addEventListener('click', () => vscode.po
 
   <div class="spacer"></div>
   <footer class="generate-bar">
-    <div><strong id="selectedCount">${selected.size}</strong> API selected</div>
+    <div class="generate-status" aria-live="polite"><strong id="selectedCount">${selected.size}</strong><span id="selectedLabel">${selected.size === 0 ? 'Select APIs to generate' : selected.size === 1 ? 'API selected' : 'APIs selected'}</span></div>
     <button class="primary" id="generate"${selected.size === 0 ? ' disabled' : ''}>Generate Feature</button>
   </footer>
 </main>
@@ -801,6 +817,7 @@ const schemaByName = new Map(explorerData.schemas.map(item => [item.name, item])
 const persisted = vscode.getState() || {};
 let activeTab = ['apis', 'models', 'inspector', 'history'].includes(persisted.activeTab) ? persisted.activeTab : 'apis';
 let inspectorTarget = persisted.inspectorTarget || null;
+let hasAttemptedExecution = false;
 
 function esc(value) {
   return String(value ?? '')
@@ -824,13 +841,24 @@ function operationButton(operation) {
     (operation.summary ? '<span class="muted related-summary">' + esc(operation.summary) + '</span>' : '') + '</button>';
 }
 
-function section(title, content, emptyText) {
-  return '<section class="inspect-section"><h4>' + esc(title) + '</h4>' + (content || '<div class="muted empty-section">' + esc(emptyText || 'None') + '</div>') + '</section>';
+function section(title, content, emptyText, options = {}) {
+  const count = Number.isFinite(options.count)
+    ? '<span class="section-count">' + esc(options.count) + '</span>'
+    : '';
+  const open = options.open === false ? '' : ' open';
+  const body = content || '<div class="muted empty-section">' + esc(emptyText || 'None') + '</div>';
+  return '<details class="inspect-section"' + open + '><summary><span>' + esc(title) + '</span>' + count + '</summary>' +
+    '<div class="inspect-section-content">' + body + '</div></details>';
 }
 
 function activateTab(name, persist = true) {
   activeTab = name;
-  document.querySelectorAll('.tab').forEach(item => item.classList.toggle('active', item.dataset.tab === name));
+  document.querySelectorAll('.tab').forEach(item => {
+    const active = item.dataset.tab === name;
+    item.classList.toggle('active', active);
+    item.setAttribute('aria-selected', String(active));
+    item.tabIndex = active ? 0 : -1;
+  });
   document.querySelectorAll('.tab-panel').forEach(item => item.classList.toggle('active', item.id === name));
   if (persist) saveViewState();
   applyFilter();
@@ -838,12 +866,15 @@ function activateTab(name, persist = true) {
 
 function saveViewState() {
   vscode.setState({
+    ...(vscode.getState() || {}),
     activeTab,
     inspectorTarget,
     search: search.value,
     method: methodFilter.value,
     tag: tagFilter.value,
     favoritesOnly: Boolean(favoritesOnly?.checked),
+    runnerSettingsOpen: Boolean(document.getElementById('runnerSettings')?.open),
+    generatorSettingsOpen: Boolean(document.getElementById('generatorSettings')?.open),
   });
 }
 
@@ -851,8 +882,36 @@ function sendSelection() {
   const keys = selectedKeys();
   sortApiListBySelection();
   document.getElementById('selectedCount').textContent = String(keys.length);
+  document.getElementById('selectedLabel').textContent = keys.length === 0
+    ? 'Select APIs to generate'
+    : keys.length === 1 ? 'API selected' : 'APIs selected';
   document.getElementById('generate').disabled = keys.length === 0;
+  updateSelectionControls();
   vscode.postMessage({type:'selectionChanged', keys});
+}
+
+function updateSelectionControls() {
+  const rows = Array.from(document.querySelectorAll('#apiList .operation'));
+  const visibleRows = rows.filter(row => !row.classList.contains('filtered-out'));
+  const selectedRows = rows.filter(row => Boolean(row.querySelector('.api-check')?.checked));
+  const visibleSelected = visibleRows.filter(row => Boolean(row.querySelector('.api-check')?.checked)).length;
+  const visibleCount = document.getElementById('apiVisibleCount');
+  if (visibleCount) {
+    visibleCount.textContent = 'Showing ' + visibleRows.length + ' of ' + rows.length + ' · ' + selectedRows.length + ' selected';
+    visibleCount.title = visibleSelected + ' visible APIs selected; ' + (selectedRows.length - visibleSelected) + ' selected APIs hidden by filters.';
+  }
+  const selectVisibleButton = document.getElementById('selectVisible');
+  const clearSelectionButton = document.getElementById('clearSelection');
+  const resetFiltersButton = document.getElementById('resetFilters');
+  if (selectVisibleButton) {
+    selectVisibleButton.textContent = visibleRows.length ? 'Select visible (' + visibleRows.length + ')' : 'Select visible';
+    selectVisibleButton.disabled = visibleRows.length === 0 || visibleSelected === visibleRows.length;
+  }
+  if (clearSelectionButton) clearSelectionButton.disabled = selectedRows.length === 0;
+  if (resetFiltersButton) {
+    resetFiltersButton.disabled = !(search.value.trim() || methodFilter.value || tagFilter.value || favoritesOnly?.checked);
+  }
+  rows.forEach(row => row.classList.toggle('is-selected', Boolean(row.querySelector('.api-check')?.checked)));
 }
 
 function sortApiListBySelection() {
@@ -896,10 +955,24 @@ function applyRunnerSnapshot(snapshot) {
 }
 
 function executeSnapshot(key, snapshot) {
+  hasAttemptedExecution = true;
+  const operation = operationByKey.get(key);
+  if (operation) {
+    const validation = validateRunnerForm(operation);
+    showTryApiValidation(validation);
+    if (validation.issues.length) {
+      validation.firstInvalid?.focus();
+      return;
+    }
+  }
   const button = document.getElementById('executeApi');
   const progress = document.getElementById('tryApiProgress');
-  if (button) button.disabled = true;
-  if (progress) progress.textContent = 'Running…';
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'Executing…';
+    button.setAttribute('aria-busy', 'true');
+  }
+  if (progress) progress.textContent = 'Waiting for response…';
   const result = document.getElementById('tryApiResult'); if (result) result.innerHTML = '';
   vscode.postMessage({type:'executeApi', ...snapshot, operationKey:key});
 }
@@ -1006,8 +1079,13 @@ function applyFilter() {
     item.classList.toggle('filtered-out', !matches);
     if (matches) visibleModels += 1;
   });
-  document.getElementById('apiVisibleCount').textContent = visibleApis + ' visible';
-  document.getElementById('modelVisibleCount').textContent = visibleModels + ' visible';
+  const apiEmptyState = document.getElementById('apiEmptyState');
+  const modelEmptyState = document.getElementById('modelEmptyState');
+  if (apiEmptyState) apiEmptyState.hidden = visibleApis > 0;
+  if (modelEmptyState) modelEmptyState.hidden = visibleModels > 0;
+  const modelRows = document.querySelectorAll('#modelList .schema-row');
+  document.getElementById('modelVisibleCount').textContent = 'Showing ' + visibleModels + ' of ' + modelRows.length;
+  updateSelectionControls();
   saveViewState();
 }
 
@@ -1015,58 +1093,78 @@ function showOperation(key) {
   const operation = operationByKey.get(key);
   if (!operation) return;
   inspectorTarget = {kind:'api', id:key};
+  hasAttemptedExecution = false;
   const parameterRows = operation.parameters.map(parameter =>
-    '<div class="detail-row"><div><span class="mono">' + esc(parameter.name) + '</span> <span class="location-badge">' + esc(parameter.location) + '</span></div>' +
-    '<div class="muted">' + esc(parameter.type) + (parameter.required ? ' · required' : '') + '</div>' +
+    '<div class="detail-row"><div class="detail-primary"><span class="mono">' + esc(parameter.name) + '</span> <span class="location-badge">' + esc(parameter.location) + '</span>' +
+    (parameter.required ? ' <span class="required">required</span>' : '') + '</div>' +
+    '<div class="field-type">' + esc(parameter.type) + '</div>' +
     (parameter.description ? '<div class="detail-description">' + esc(parameter.description) + '</div>' : '') + '</div>'
   ).join('');
   const body = operation.requestBody
-    ? '<div class="detail-row"><div><strong>' + esc(operation.requestBody.type) + '</strong>' + (operation.requestBody.required ? ' <span class="required">required</span>' : '') + '</div>' +
+    ? '<div class="detail-row"><div class="detail-primary"><strong>' + esc(operation.requestBody.type) + '</strong>' + (operation.requestBody.required ? ' <span class="required">required</span>' : '') + '</div>' +
       (operation.requestBody.contentTypes.length ? '<div class="muted tiny">' + esc(operation.requestBody.contentTypes.join(', ')) + '</div>' : '') +
       (operation.requestBody.schemaNames.length ? '<div class="relations">' + operation.requestBody.schemaNames.map(schemaButton).join('') + '</div>' : '') + '</div>'
     : '';
-  const responses = operation.responses.map(response =>
-    '<div class="response-row"><div class="response-head"><span class="status-code">' + esc(response.status) + '</span><span>' + esc(response.type) + '</span></div>' +
-    (response.description ? '<div class="muted tiny">' + esc(response.description) + '</div>' : '') +
-    (response.contentTypes.length ? '<div class="muted tiny">' + esc(response.contentTypes.join(', ')) + '</div>' : '') +
-    (response.schemaNames.length ? '<div class="relations">' + response.schemaNames.map(schemaButton).join('') + '</div>' : '') + '</div>'
-  ).join('');
+  const responses = operation.responses.map(response => {
+    const statusClass = /^2/.test(response.status) ? 'response-success'
+      : /^4/.test(response.status) ? 'response-client-error'
+        : /^5/.test(response.status) ? 'response-server-error' : '';
+    const responseExamples = (response.examples || []).map(example => {
+      const sourceLabel = example.source === 'documented' ? 'From OpenAPI' : 'Generated from schema';
+      const exampleName = example.name ? '<strong>' + esc(example.name) + '</strong>' : '';
+      return '<details class="response-example"><summary><span>Preview response</span><span class="muted tiny">' + esc(example.contentType) + ' · ' + esc(sourceLabel) + '</span></summary>' +
+        (example.summary ? '<div class="muted tiny response-example-summary">' + esc(example.summary) + '</div>' : '') +
+        '<div class="response-example-actions">' + exampleName + '<button class="secondary compact copy-action" type="button" data-copy="' + esc(example.value) + '">Copy example</button></div>' +
+        '<pre class="response-preview">' + esc(example.value) + '</pre>' +
+        (example.source === 'generated' ? '<div class="muted tiny">Illustrative sample only; this is not a live server response.</div>' : '') + '</details>';
+    }).join('');
+    const noExample = response.type !== 'no body' && !(response.examples || []).length
+      ? '<div class="muted tiny response-example-empty">No example is documented and a preview could not be generated from this response schema.</div>'
+      : '';
+    return '<div class="response-row"><div class="response-head"><span class="status-code ' + statusClass + '">' + esc(response.status) + '</span><span>' + esc(response.type) + '</span></div>' +
+      (response.description ? '<div class="muted tiny">' + esc(response.description) + '</div>' : '') +
+      (response.contentTypes.length ? '<div class="muted tiny">' + esc(response.contentTypes.join(', ')) + '</div>' : '') +
+      (response.schemaNames.length ? '<div class="relations">' + response.schemaNames.map(schemaButton).join('') + '</div>' : '') +
+      responseExamples + noExample + '</div>';
+  }).join('');
   const schemas = operation.schemaNames.map(schemaButton).join('');
   const tags = operation.tags.map(tag => '<span class="chip">' + esc(tag) + '</span>').join('');
   const checkbox = checks().find(item => item.value === key);
   const selected = Boolean(checkbox && checkbox.checked);
-  const tryParameterRows = operation.parameters.map((parameter, index) =>
-    '<label class="try-field"><span><span class="mono">' + esc(parameter.name) + '</span> <span class="location-badge">' + esc(parameter.location) + '</span>' +
+  const tryParameterRows = operation.parameters.map(parameter =>
+    '<label class="try-field"><span class="try-field-label"><span class="mono">' + esc(parameter.name) + '</span> <span class="location-badge">' + esc(parameter.location) + '</span>' +
     (parameter.required ? ' <span class="required">required</span>' : '') + '</span>' +
-    '<input class="setting-input try-param" data-name="' + esc(parameter.name) + '" data-location="' + esc(parameter.location) + '" value="' + esc(parameter.example || '') + '" placeholder="' + esc(parameter.type) + '"></label>'
+    '<input type="text" class="setting-input try-param" data-name="' + esc(parameter.name) + '" data-location="' + esc(parameter.location) + '" value="' + esc(parameter.example || '') + '" placeholder="' + esc(parameter.type) + '" aria-label="' + esc(parameter.name + ' ' + parameter.location + ' parameter') + '"' + (parameter.required ? ' aria-required="true"' : '') + '></label>'
   ).join('');
   const bodyContentTypes = operation.requestBody?.contentTypes?.length ? operation.requestBody.contentTypes : ['application/json'];
   const initialBody = operation.requestBody?.example || operation.requestBody?.generatedExample || '{}';
   const generatedBody = operation.requestBody?.generatedExample || initialBody;
   const bodyEditor = operation.requestBody
-    ? '<label class="try-field"><span>Request body' + (operation.requestBody.required ? ' <span class="required">required</span>' : '') + '</span>' +
-      '<select id="tryContentType" class="filter-select">' + bodyContentTypes.map(type => '<option value="' + esc(type) + '">' + esc(type) + '</option>').join('') + '</select>' +
-      '<textarea id="tryBody" class="setting-input mono try-body" spellcheck="false" placeholder="Request body">' + esc(initialBody) + '</textarea>' +
+    ? '<label class="try-field"><span class="try-field-label">Request body' + (operation.requestBody.required ? ' <span class="required">required</span>' : '') + '</span>' +
+      '<select id="tryContentType" class="filter-select" aria-label="Request content type">' + bodyContentTypes.map(type => '<option value="' + esc(type) + '">' + esc(type) + '</option>').join('') + '</select>' +
+      '<textarea id="tryBody" class="setting-input mono try-body" spellcheck="false" aria-label="Request body" aria-describedby="tryBodyHint" placeholder="Request body"' + (operation.requestBody.required ? ' aria-required="true"' : '') + '>' + esc(initialBody) + '</textarea>' +
+      '<div id="tryBodyHint" class="muted tiny">' + (operation.requestBody.required ? 'A request body is required by this API.' : 'Request body is optional.') + '</div>' +
       '<div class="inline-actions"><button class="secondary compact" id="generateSampleBody" type="button">Generate sample</button><button class="link-button" id="resetBody" type="button">Reset body</button></div></label>'
     : '';
   const noInputMessage = operation.parameters.length === 0 && !operation.requestBody
     ? '<div class="runner-empty-note">This endpoint has no parameters or request body. You can execute it directly.</div>'
     : (!operation.parameters.length ? '<div class="runner-empty-note">No path, query or header parameters are defined for this endpoint.</div>' : '');
-  const tryApi = '<section id="tryApiSection" class="inspect-section try-api-section" tabindex="-1">' +
-    '<div class="try-api-heading"><div><h4>Try API</h4><div class="muted tiny">Configure this request and execute it against the selected API.</div></div><span class="runner-live-pill">LIVE REQUEST</span></div>' +
+  const tryApi = '<section id="tryApiSection" class="inspect-section try-api-section" tabindex="-1" aria-labelledby="tryApiTitle">' +
+    '<div class="try-api-heading"><div><h4 id="tryApiTitle">Try API</h4><div class="muted tiny">Configure this request and execute it against the selected API.</div></div><span class="runner-live-pill">LIVE REQUEST</span></div>' +
     '<div class="try-api">' +
     '<div class="muted tiny">Requests run from the VS Code extension host, so browser CORS does not apply.</div>' +
-    (operation.requiresAuth ? '<div class="runner-auth-hint">🔒 This operation declares OpenAPI security. Attach a Bearer token if your server requires it.</div>' : '') +
+    (operation.requiresAuth ? '<div class="runner-auth-hint">This operation declares OpenAPI security. Attach a Bearer token if your server requires it.</div>' : '') +
     '<div class="saved-request-card"><div class="runner-subhead"><strong>Saved requests</strong><span id="savedRequestCount" class="muted tiny"></span></div>' +
-    '<div class="saved-request-bar saved-request-select-row"><select id="savedRequestSelect" class="filter-select"><option value="">Choose a saved preset…</option></select><button class="secondary compact" id="loadSavedRequest" type="button" disabled>Load into form</button></div>' +
+    '<div class="saved-request-bar saved-request-select-row"><select id="savedRequestSelect" class="filter-select" aria-label="Saved request presets"><option value="">Choose a saved preset…</option></select><button class="secondary compact" id="loadSavedRequest" type="button" disabled>Load into form</button></div>' +
     '<div class="saved-request-actions"><span id="savedRequestEmpty" class="muted tiny">No presets saved for this API yet. Enter a name below and choose Save preset.</span><button class="link-button" id="deleteSavedRequest" type="button" disabled>Delete selected</button></div>' +
-    '<div class="saved-request-bar saved-request-save-row"><input id="savedRequestName" class="setting-input" placeholder="Preset name (e.g. Admin role)"><button class="secondary compact" id="saveCurrentRequest" type="button">Save preset</button></div>' +
+    '<div class="saved-request-bar saved-request-save-row"><input id="savedRequestName" class="setting-input" placeholder="Preset name (e.g. Admin role)" aria-label="Preset name"><button class="secondary compact" id="saveCurrentRequest" type="button">Save preset</button></div>' +
     '<div id="savedRequestNotice" class="runner-notice" role="status" hidden></div></div>' +
     noInputMessage + (tryParameterRows || '') + bodyEditor +
     '<div class="runner-token-row"><label class="check-line"><input id="tryUseToken" type="checkbox" ' + (document.body.dataset.hasRunnerToken === 'true' ? 'checked' : '') + '> Attach Bearer token</label><button class="link-button" id="manageRunnerToken" type="button">Manage token</button></div>' +
     '<div class="muted tiny runner-token-help">' + (document.body.dataset.hasRunnerToken === 'true' ? 'Uses the token saved securely in API Runner settings above.' : 'No token saved. Add one in API Runner settings above, or leave this unchecked for public endpoints.') + '</div>' +
-    '<div class="try-actions"><button class="primary compact execute-request-button" id="executeApi" type="button">▶ Execute request</button><button class="secondary compact" id="copyCurl" type="button">Copy cURL</button><span id="tryApiProgress" class="muted tiny" role="status"></span></div>' +
-    '<div id="tryApiResult"></div></div></section>';
+    '<div id="tryApiValidation" class="runner-validation" role="alert" aria-live="assertive" hidden></div>' +
+    '<div class="try-actions"><button class="primary compact execute-request-button" id="executeApi" type="button">Execute request</button><button class="secondary compact" id="copyCurl" type="button">Copy cURL</button><span id="tryApiProgress" class="muted tiny" role="status" aria-live="polite"></span></div>' +
+    '<div id="tryApiResult" aria-live="polite"></div></div></section>';
 
   document.getElementById('inspectorEmpty').style.display = 'none';
   document.getElementById('inspectorContent').innerHTML =
@@ -1076,14 +1174,14 @@ function showOperation(key) {
     '<div class="inspect-actions">' + copyButton(operation.path, 'Copy path') + copyButton(operation.operationId, 'Copy operationId') +
     '<button class="secondary compact' + (favoriteKeys.has(key) ? ' is-favorite' : '') + '" id="inspectorFavorite" type="button">' + (favoriteKeys.has(key) ? '★ Favorite' : '☆ Favorite') + '</button>' +
     '<button class="secondary compact" id="toggleInspectorSelection" type="button">' + (selected ? 'Remove from generation' : 'Select for generation') + '</button>' +
-    '<button class="primary compact" id="jumpToTryApi" type="button">▶ Try API</button></div>' +
-    tryApi +
+    '<button class="primary compact" id="jumpToTryApi" type="button">Try API</button></div>' +
     (operation.operationId ? '<div class="metadata-line"><span class="muted">operationId</span><span class="mono">' + esc(operation.operationId) + '</span></div>' : '') +
     (tags ? '<div class="chips inspect-chips">' + tags + '</div>' : '') +
-    section('Parameters', parameterRows, 'No path/query/header parameters') +
-    section('Request body', body, 'No request body') +
-    section('Responses', responses, 'No documented responses') +
-    section('Related models', schemas, 'No referenced models');
+    section('Parameters', parameterRows, 'No path/query/header parameters', {count:operation.parameters.length, open:true}) +
+    section('Request body', body, 'No request body', {count:operation.requestBody ? 1 : 0, open:true}) +
+    section('Responses', responses, 'No documented responses', {count:operation.responses.length, open:true}) +
+    section('Related models', schemas, 'No referenced models', {count:operation.schemaNames.length, open:false}) +
+    tryApi;
 
   document.getElementById('toggleInspectorSelection').addEventListener('click', () => {
     const target = checks().find(item => item.value === key);
@@ -1119,6 +1217,7 @@ function showOperation(key) {
     const saved = savedRequests.find(item => item.id === id);
     if (saved) {
       applyRunnerSnapshot(saved);
+      if (hasAttemptedExecution) showTryApiValidation(validateRunnerForm(operation));
       showRunnerNotice('Loaded “' + saved.name + '” into the form. Choose Execute request when ready.');
     }
   });
@@ -1135,13 +1234,73 @@ function showOperation(key) {
   });
   if (document.getElementById('generateSampleBody')) document.getElementById('generateSampleBody').addEventListener('click', () => {
     document.getElementById('tryBody').value = generatedBody;
+    if (hasAttemptedExecution) showTryApiValidation(validateRunnerForm(operation));
   });
   if (document.getElementById('resetBody')) document.getElementById('resetBody').addEventListener('click', () => {
     document.getElementById('tryBody').value = initialBody;
+    if (hasAttemptedExecution) showTryApiValidation(validateRunnerForm(operation));
+  });
+  document.querySelectorAll('#inspectorContent .try-param').forEach(input => input.addEventListener('input', () => {
+    if (hasAttemptedExecution) showTryApiValidation(validateRunnerForm(operation));
+  }));
+  const bodyInput = document.getElementById('tryBody');
+  if (bodyInput) bodyInput.addEventListener('input', () => {
+    if (hasAttemptedExecution) showTryApiValidation(validateRunnerForm(operation));
+  });
+  const contentTypeInput = document.getElementById('tryContentType');
+  if (contentTypeInput) contentTypeInput.addEventListener('change', () => {
+    if (hasAttemptedExecution) showTryApiValidation(validateRunnerForm(operation));
   });
   renderSavedRequestControls(key);
   wireInspectorActions();
   activateTab('inspector');
+}
+
+function validateRunnerForm(operation) {
+  const issues = [];
+  let firstInvalid = null;
+  document.querySelectorAll('#inspectorContent .try-param').forEach(input => {
+    const parameter = operation.parameters.find(item => item.name === input.dataset.name && item.location === input.dataset.location);
+    const invalid = Boolean(parameter?.required && !input.value.trim());
+    input.setAttribute('aria-invalid', String(invalid));
+    if (invalid) {
+      issues.push(parameter.name + ' (' + parameter.location + ') is required.');
+      firstInvalid ||= input;
+    }
+  });
+  const bodyInput = document.getElementById('tryBody');
+  if (bodyInput) {
+    const bodyText = bodyInput.value.trim();
+    const missingRequiredBody = Boolean(operation.requestBody?.required && !bodyText);
+    bodyInput.setAttribute('aria-invalid', String(missingRequiredBody));
+    if (missingRequiredBody) {
+      issues.push('Request body is required.');
+      firstInvalid ||= bodyInput;
+    } else if (bodyText && /json/i.test(document.getElementById('tryContentType')?.value || 'application/json')) {
+      try {
+        JSON.parse(bodyText);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        issues.push('Request body must be valid JSON: ' + message);
+        bodyInput.setAttribute('aria-invalid', 'true');
+        firstInvalid ||= bodyInput;
+      }
+    }
+  }
+  return {issues, firstInvalid};
+}
+
+function showTryApiValidation(validation) {
+  const target = document.getElementById('tryApiValidation');
+  if (!target) return;
+  if (!validation.issues.length) {
+    target.hidden = true;
+    target.innerHTML = '';
+    return;
+  }
+  target.hidden = false;
+  target.innerHTML = '<strong>Check the request before executing:</strong><ul>' +
+    validation.issues.map(issue => '<li>' + esc(issue) + '</li>').join('') + '</ul>';
 }
 
 function showSchema(name) {
@@ -1164,11 +1323,11 @@ function showSchema(name) {
     '<div class="inspect-header"><div><div class="eyebrow">MODEL</div><h3 class="mono model-title">' + esc(schema.name) + '</h3><div class="muted">' + esc(schema.type) + ' · ' + schema.properties.length + ' fields</div></div></div>' +
     (schema.description ? '<p class="inspect-description">' + esc(schema.description) + '</p>' : '') +
     '<div class="inspect-actions">' + copyButton(schema.name, 'Copy model name') + '</div>' +
-    (enumValues ? section('Enum values', enumValues, '') : '') +
-    section('Fields', fields, 'No direct fields') +
-    section('References models', references, 'No model references') +
-    section('Referenced by models', referencedBy, 'No models reference this model') +
-    section('Used by APIs', usedBy, 'No API operation references this model');
+    (enumValues ? section('Enum values', enumValues, '', {count:schema.enumValues.length}) : '') +
+    section('Fields', fields, 'No direct fields', {count:schema.properties.length}) +
+    section('References models', references, 'No model references', {count:schema.referencedSchemas.length, open:false}) +
+    section('Referenced by models', referencedBy, 'No models reference this model', {count:schema.referencedBySchemas.length, open:false}) +
+    section('Used by APIs', usedBy, 'No API operation references this model', {count:schema.usedByOperations.length, open:false});
   wireInspectorActions();
   activateTab('inspector');
 }
@@ -1187,11 +1346,11 @@ function renderTryApiResult(message) {
   const target = document.getElementById('tryApiResult');
   const button = document.getElementById('executeApi');
   const progress = document.getElementById('tryApiProgress');
-  if (button) button.disabled = false;
-  if (progress) progress.textContent = '';
+  if (button) { button.disabled = false; button.textContent = 'Execute request'; button.setAttribute('aria-busy', 'false'); }
+  if (progress) progress.textContent = message.error ? 'Request failed.' : 'Response received.';
   if (!target) return;
   if (message.error) {
-    target.innerHTML = '<div class="runner-result error-result"><strong>Request failed</strong><div class="runner-error">' + esc(message.error) + '</div></div>';
+    target.innerHTML = '<div class="runner-result error-result" role="alert"><strong>Request failed</strong><div class="runner-error">' + esc(message.error) + '</div></div>'; 
     return;
   }
   const result = message.result;
@@ -1264,10 +1423,25 @@ methodFilter.addEventListener('change', applyFilter);
 tagFilter.addEventListener('change', applyFilter);
 favoritesOnly?.addEventListener('change', applyFilter);
 
-document.querySelectorAll('.tab').forEach(button => button.addEventListener('click', () => {
-  activateTab(button.dataset.tab);
-  if (button.dataset.tab !== 'inspector') search.focus();
-}));
+const tabButtons = Array.from(document.querySelectorAll('.tab'));
+tabButtons.forEach((button, index) => {
+  button.addEventListener('click', () => {
+    activateTab(button.dataset.tab);
+    if (button.dataset.tab !== 'inspector') search.focus();
+  });
+  button.addEventListener('keydown', event => {
+    let nextIndex = index;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabButtons.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabButtons.length) % tabButtons.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = tabButtons.length - 1;
+    else return;
+    event.preventDefault();
+    const nextTab = tabButtons[nextIndex];
+    nextTab.focus();
+    activateTab(nextTab.dataset.tab);
+  });
+});
 
 document.getElementById('resetFilters').addEventListener('click', () => {
   search.value = '';
@@ -1310,8 +1484,8 @@ else activateTab(activeTab, false);
 
 
 function runnerSettingsHtml(baseUrl: string, hasToken: boolean): string {
-  return `<details class="settings-card runner-card" open>
-    <summary>▶ API Runner</summary>
+  return `<details id="runnerSettings" class="settings-card runner-card">
+    <summary><span>API Runner settings</span><span class="settings-summary-note">Base URL &amp; authentication</span></summary>
     <div class="settings-body">
       <div class="settings-note">Execute an endpoint directly from the Explorer. Requests run from the VS Code extension host.</div>
       <label class="setting-row">
@@ -1334,6 +1508,13 @@ function runnerSettingsHtml(baseUrl: string, hasToken: boolean): string {
 
 function runnerSettingsScript(): string {
   return `
+const runnerSettingsDisclosure = document.getElementById('runnerSettings');
+if (runnerSettingsDisclosure) {
+  runnerSettingsDisclosure.open = (vscode.getState() || {}).runnerSettingsOpen === true;
+  runnerSettingsDisclosure.addEventListener('toggle', () => {
+    vscode.setState({...(vscode.getState() || {}), runnerSettingsOpen: runnerSettingsDisclosure.open});
+  });
+}
 document.getElementById('saveRunnerSettings').addEventListener('click', () => vscode.postMessage({
   type:'saveRunnerSettings',
   baseUrl:document.getElementById('runnerBaseUrl').value,
@@ -1348,8 +1529,8 @@ document.getElementById('runnerToken').addEventListener('input', event => {
 }
 
 function generatorSettingsHtml(settings: SidebarGeneratorSettings): string {
-  return `<details class="settings-card">
-    <summary>⚙ Generator Settings</summary>
+  return `<details id="generatorSettings" class="settings-card generator-card">
+    <summary><span>Generator Settings</span><span class="settings-summary-note">Feature paths &amp; response fields</span></summary>
     <div class="settings-body">
       <div class="settings-note">These are the primary Swagger generation settings. Changes are saved to this workspace and used by Generate Feature immediately.</div>
       <label class="setting-row">
@@ -1383,6 +1564,13 @@ function generatorSettingsHtml(settings: SidebarGeneratorSettings): string {
 
 function settingsScript(): string {
   return `
+const generatorSettingsDisclosure = document.getElementById('generatorSettings');
+if (generatorSettingsDisclosure) {
+  generatorSettingsDisclosure.open = (vscode.getState() || {}).generatorSettingsOpen === true;
+  generatorSettingsDisclosure.addEventListener('toggle', () => {
+    vscode.setState({...(vscode.getState() || {}), generatorSettingsOpen: generatorSettingsDisclosure.open});
+  });
+}
 function collectIgnoreFields() {
   return document.getElementById('settingIgnoreFields').value
     .split(/\\r?\\n|,/)
@@ -1408,25 +1596,39 @@ function baseStyles(): string {
 body { margin: 0; padding: 0; color: var(--vscode-foreground); background: var(--vscode-sideBar-background); font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
 button, input, textarea, select { font: inherit; }
 button { color: inherit; }
-.page { min-height: 100vh; padding: 10px; }
+.page { min-height: 100vh; padding: 11px 10px 14px; }
+.connected { padding-bottom: 76px; }
 .empty-state { display: flex; flex-direction: column; justify-content: center; text-align: center; gap: 10px; min-height: 70vh; }
 .empty-state h2 { margin: 0; font-size: 17px; }
 .empty-state p { color: var(--vscode-descriptionForeground); line-height: 1.5; margin: 0 2px 8px; }
 .brand-mark { font-size: 34px; color: var(--vscode-textLink-foreground); }
 .small-mark { font-size: 24px; }
-.connection-card { border: 1px solid var(--vscode-widget-border); border-radius: 6px; padding: 10px; background: var(--vscode-editorWidget-background); }
-.connection-line { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; }
+.connection-card { border: 1px solid var(--vscode-widget-border); border-radius: 7px; padding: 10px; background: var(--vscode-editorWidget-background); }
+.connection-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; }
+.connection-identity { min-width: 0; flex: 1 1 auto; }
+.connection-line { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.connection-line strong { min-width: 0; overflow-wrap: anywhere; line-height: 1.35; }
+.connection-meta { display: flex; flex-wrap: wrap; gap: 5px; margin: 4px 0 0 15px; color: var(--vscode-descriptionForeground); font-size: 10px; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--vscode-testing-iconPassed, #3fb950); display: inline-block; flex: 0 0 auto; }
+.connection-source { display: flex; align-items: baseline; gap: 7px; min-width: 0; margin-top: 9px; padding-top: 7px; border-top: 1px solid var(--vscode-widget-border); }
+.connection-source .eyebrow { flex: 0 0 auto; }
+.connection-source .mono { min-width: 0; font-size: 10px; }
+.connection-updated { margin-top: 7px; color: var(--vscode-descriptionForeground); font-size: 9px; }
 .muted { color: var(--vscode-descriptionForeground); }
 .small { font-size: 11px; margin-top: 3px; }
 .tiny { font-size: 10px; margin-top: 3px; }
 .truncate { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.stats { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
-.stats span { font-size: 9px; padding: 2px 5px; border-radius: 8px; color: var(--vscode-badge-foreground); background: var(--vscode-badge-background); }
-.toolbar { display: flex; gap: 6px; margin-top: 9px; }
-.quick-actions { margin: 8px 0; }
-.settings-card { margin: 8px 0; border: 1px solid var(--vscode-widget-border); border-radius: 6px; background: var(--vscode-editorWidget-background); }
-.settings-card > summary { cursor: pointer; padding: 8px 10px; font-weight: 600; user-select: none; }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 9px; }
+.stats .stat { display: flex; flex-direction: column; gap: 1px; min-width: 0; padding: 6px 7px; border-radius: 5px; background: var(--vscode-sideBarSectionHeader-background, var(--vscode-badge-background)); }
+.stats .stat strong { font-size: 13px; line-height: 1.2; font-weight: 600; }
+.stats .stat span { color: var(--vscode-descriptionForeground); font-size: 9px; text-transform: uppercase; letter-spacing: .04em; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 5px; flex: 0 0 auto; }
+.toolbar button { white-space: nowrap; }
+.quick-actions { margin: 7px 0 10px; }
+.settings-card { margin: 7px 0; border: 1px solid var(--vscode-widget-border); border-radius: 6px; background: var(--vscode-editorWidget-background); overflow: hidden; }
+.settings-card > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 8px 9px; font-weight: 600; user-select: none; }
+.settings-card > summary:hover { background: var(--vscode-list-hoverBackground); }
+.settings-summary-note { margin-left: auto; color: var(--vscode-descriptionForeground); font-size: 9px; font-weight: 400; text-align: right; }
 .settings-body { padding: 2px 10px 10px; display: flex; flex-direction: column; gap: 9px; }
 .setting-row { display: flex; flex-direction: column; gap: 4px; }
 .setting-label { font-size: 11px; font-weight: 600; }
@@ -1444,8 +1646,10 @@ textarea.setting-input { min-height: 62px; resize: vertical; font-family: var(--
 .secondary:hover { background: var(--vscode-button-secondaryHoverBackground); }
 .compact { font-size: 11px; }
 .wide { width: 100%; }
-.browser { margin-top: 10px; }
-.browser-heading { display: flex; justify-content: space-between; gap: 8px; margin: 4px 0 7px; }
+.browser { margin-top: 13px; }
+.browser-heading { display: flex; justify-content: space-between; gap: 8px; margin: 4px 0 8px; }
+.browser-heading strong { font-size: 13px; }
+.browser-heading .tiny { line-height: 1.4; }
 .search { width: 100%; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); outline: none; padding: 7px 8px; border-radius: 4px; }
 .search:focus { border-color: var(--vscode-focusBorder); }
 .tabs { display: flex; gap: 2px; margin-top: 8px; border-bottom: 1px solid var(--vscode-widget-border); }
@@ -1462,11 +1666,17 @@ textarea.setting-input { min-height: 62px; resize: vertical; font-family: var(--
 .list { display: flex; flex-direction: column; gap: 4px; }
 .operation { display: flex; align-items: flex-start; gap: 7px; padding: 3px; border-radius: 5px; border: 1px solid transparent; }
 .operation:hover { background: var(--vscode-list-hoverBackground); }
-.operation:has(.api-check:checked) { background: var(--vscode-list-inactiveSelectionBackground); border-color: var(--vscode-focusBorder); }
+.operation.is-selected { background: var(--vscode-list-inactiveSelectionBackground); border-color: var(--vscode-focusBorder); }
+.operation:focus-within { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
 .api-check { margin: 8px 0 0 3px; flex: 0 0 auto; accent-color: var(--vscode-button-background); }
 .item-main { min-width: 0; flex: 1; text-align: left; background: transparent; padding: 4px 3px; }
 .operation-title { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
 .method { display: inline-block; min-width: 38px; text-align: center; font-size: 9px; font-weight: 700; padding: 2px 3px; border-radius: 3px; color: var(--vscode-badge-foreground); background: var(--vscode-badge-background); flex: 0 0 auto; }
+.method-get { color: var(--vscode-testing-iconPassed, var(--vscode-badge-foreground)); background: color-mix(in srgb, var(--vscode-testing-iconPassed, #3fb950) 15%, transparent); }
+.method-post { color: var(--vscode-charts-blue, var(--vscode-badge-foreground)); background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 15%, transparent); }
+.method-put { color: var(--vscode-charts-orange, var(--vscode-badge-foreground)); background: color-mix(in srgb, var(--vscode-charts-orange, #d18616) 15%, transparent); }
+.method-patch { color: var(--vscode-charts-purple, var(--vscode-badge-foreground)); background: color-mix(in srgb, var(--vscode-charts-purple, #a371f7) 15%, transparent); }
+.method-delete { color: var(--vscode-testing-iconFailed, var(--vscode-badge-foreground)); background: color-mix(in srgb, var(--vscode-testing-iconFailed, #f85149) 15%, transparent); }
 .path { overflow-wrap: anywhere; line-height: 1.35; }
 .mono { font-family: var(--vscode-editor-font-family); }
 .summary { margin-top: 4px; font-size: 11px; line-height: 1.35; }
@@ -1491,16 +1701,34 @@ textarea.setting-input { min-height: 62px; resize: vertical; font-family: var(--
 .metadata-line { display: grid; grid-template-columns: 70px 1fr; gap: 7px; padding: 4px 2px; font-size: 10px; }
 .eyebrow { font-size: 9px; font-weight: 700; letter-spacing: .08em; color: var(--vscode-descriptionForeground); }
 .model-title { overflow-wrap: anywhere; }
-.inspect-section { border-top: 1px solid var(--vscode-widget-border); padding: 9px 0 5px; }
+.inspect-section { border-top: 1px solid var(--vscode-widget-border); padding: 0; }
+.inspect-section > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; padding: 8px 2px; cursor: pointer; list-style: none; font-size: 11px; font-weight: 650; }
+.inspect-section > summary::-webkit-details-marker { display: none; }
+.inspect-section > summary::before { content: '›'; display: inline-block; color: var(--vscode-descriptionForeground); font-size: 15px; line-height: 1; transform: rotate(0deg); transition: transform .12s ease; }
+.inspect-section[open] > summary::before { transform: rotate(90deg); }
+.inspect-section > summary > span:first-of-type { flex: 1; }
+.section-count { flex: 0 0 auto; min-width: 18px; padding: 1px 5px; border-radius: 8px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); text-align: center; font-size: 9px; font-weight: 500; }
+.inspect-section-content { padding: 0 0 8px; }
 .inspect-section h4 { margin: 0 0 7px; font-size: 11px; }
 .empty-section { font-size: 10px; padding: 2px 0; }
 .detail-row, .response-row, .field-card { border: 1px solid var(--vscode-widget-border); border-radius: 4px; padding: 6px; margin-bottom: 5px; background: var(--vscode-editorWidget-background); font-size: 10px; }
 .detail-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 6px; }
+.detail-primary { min-width: 0; overflow-wrap: anywhere; }
+.response-success { background: color-mix(in srgb, var(--vscode-testing-iconPassed, #2ea043) 18%, var(--vscode-badge-background)); }
+.response-client-error { background: color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 18%, var(--vscode-badge-background)); }
+.response-server-error { background: color-mix(in srgb, var(--vscode-testing-iconFailed, #f85149) 18%, var(--vscode-badge-background)); }
 .detail-description { grid-column: 1 / -1; color: var(--vscode-descriptionForeground); line-height: 1.35; }
 .location-badge, .status-code, .required { font-size: 9px; padding: 1px 4px; border-radius: 6px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
 .required { background: var(--vscode-inputValidation-warningBackground, var(--vscode-badge-background)); }
 .response-head, .field-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 7px; }
 .field-card-head { align-items: flex-start; }
+.response-example { margin-top: 7px; border-top: 1px solid var(--vscode-widget-border); padding-top: 6px; }
+.response-example > summary { display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; font-size: 10px; font-weight: 600; }
+.response-example > summary .muted { text-align: right; font-weight: 400; }
+.response-example-summary { margin-top: 5px; }
+.response-example-actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 6px; }
+.response-example-actions strong { min-width: 0; overflow-wrap: anywhere; }
+.response-example-empty { margin-top: 6px; line-height: 1.4; }
 .field-name { overflow-wrap: anywhere; }
 .field-type { color: var(--vscode-descriptionForeground); text-align: right; flex: 0 0 auto; }
 .field-description { margin-top: 4px; line-height: 1.35; }
@@ -1513,11 +1741,17 @@ textarea.setting-input { min-height: 62px; resize: vertical; font-family: var(--
 .enum-values { display: flex; flex-wrap: wrap; gap: 4px; }
 .enum-values code { font-family: var(--vscode-editor-font-family); font-size: 9px; padding: 2px 5px; border-radius: 3px; background: var(--vscode-textCodeBlock-background); }
 .no-fields, .empty-list { padding: 8px; font-size: 11px; }
+.filter-empty { display: flex; flex-direction: column; gap: 4px; border: 1px dashed var(--vscode-widget-border); border-radius: 5px; line-height: 1.4; }
+.filter-empty[hidden] { display: none; }
+.api-list-actions { flex-wrap: wrap; gap: 7px; }
+.api-list-actions #apiVisibleCount { flex: 1 1 100%; line-height: 1.4; }
+.link-button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 .favorite-action { border: none; background: transparent; color: var(--vscode-descriptionForeground); cursor: pointer; padding: 5px 2px; font-size: 15px; line-height: 1; }
 .favorite-action.is-favorite, .is-favorite { color: var(--vscode-charts-yellow, #d7ba7d); }
 .favorites-filter { display: flex; align-items: center; gap: 5px; padding: 7px 1px 0; font-size: 10px; color: var(--vscode-descriptionForeground); }
 .try-api { display: flex; flex-direction: column; gap: 9px; }
-.try-field { display: flex; flex-direction: column; gap: 4px; }
+.try-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.try-field-label { line-height: 1.45; overflow-wrap: anywhere; }
 .try-body { min-height: 120px !important; }
 .try-actions, .inline-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .saved-request-card { display: flex; flex-direction: column; gap: 7px; padding: 8px; border: 1px solid var(--vscode-widget-border); border-radius: 5px; background: var(--vscode-editorWidget-background); }
@@ -1534,11 +1768,16 @@ textarea.setting-input { min-height: 62px; resize: vertical; font-family: var(--
 .check-line { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; }
 .runner-token-help { margin-top: -5px; }
 .runner-auth-hint { padding: 7px; border-radius: 4px; background: var(--vscode-textBlockQuote-background); font-size: 10px; line-height: 1.4; }
-.try-api-section { margin: 8px 0 12px; padding: 9px; border: 1px solid var(--vscode-focusBorder); border-radius: 6px; background: var(--vscode-editorWidget-background); scroll-margin-top: 10px; }
+.try-api-section { margin: 12px 0 8px; padding: 9px; border: 1px solid var(--vscode-widget-border); border-radius: 6px; background: var(--vscode-editorWidget-background); scroll-margin-top: 10px; }
+.try-api-section:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 .try-api-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .try-api-heading h4 { margin: 0 0 3px; font-size: 13px; }
 .runner-live-pill { flex: 0 0 auto; padding: 2px 6px; border-radius: 8px; color: var(--vscode-badge-foreground); background: var(--vscode-badge-background); font-size: 9px; font-weight: 700; }
 .execute-request-button { min-height: 30px; padding: 7px 12px; font-weight: 700; }
+.runner-validation { padding: 8px 9px; border: 1px solid var(--vscode-inputValidation-errorBorder, var(--vscode-testing-iconFailed, #f85149)); border-radius: 5px; color: var(--vscode-errorForeground); background: var(--vscode-inputValidation-errorBackground, transparent); font-size: 10px; line-height: 1.45; }
+.runner-validation[hidden] { display: none; }
+.runner-validation ul { margin: 5px 0 0; padding-left: 18px; }
+.try-param[aria-invalid="true"], #tryBody[aria-invalid="true"] { border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-testing-iconFailed, #f85149)); }
 .saved-request-card .runner-subhead { margin-top: 0; }
 .history-help { padding: 7px; border-radius: 4px; background: var(--vscode-textBlockQuote-background); line-height: 1.4; }
 .history-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; margin-top: 8px; }
@@ -1565,8 +1804,20 @@ textarea.setting-input { min-height: 62px; resize: vertical; font-family: var(--
 .history-path { overflow-wrap: anywhere; min-width: 0; }
 .history-response { max-height: 180px; }
 .filtered-out { display: none !important; }
-.spacer { height: 58px; }
+.spacer { height: 68px; }
 .generate-bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--vscode-widget-border); background: var(--vscode-sideBar-background); box-shadow: 0 -4px 12px rgba(0,0,0,.08); font-size: 11px; }
+.generate-status { display: flex; align-items: baseline; gap: 5px; min-width: 0; color: var(--vscode-descriptionForeground); }
+.generate-status strong { color: var(--vscode-foreground); font-size: 14px; }
+.generate-status span { overflow-wrap: anywhere; line-height: 1.25; }
+.generate-bar .primary { min-height: 32px; min-width: 132px; font-weight: 600; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+@media (max-width: 280px) {
+  .connection-header { flex-direction: column; }
+  .toolbar { width: 100%; }
+  .toolbar button { flex: 1 1 auto; }
+  .settings-summary-note { display: none; }
+  .generate-bar .primary { min-width: 112px; }
+}
 `;
 }
 

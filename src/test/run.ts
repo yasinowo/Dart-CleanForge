@@ -124,6 +124,72 @@ assert.match(sidebarData.operations.find((item) => item.key === 'GET /users')?.s
 assert.match(sidebarData.schemas.find((item) => item.name === 'User')?.searchText ?? '', /profile/);
 assert.equal(sidebarData.schemas.find((item) => item.name === 'User')?.properties[0]?.name, 'id');
 
+// Inspector response previews are derived from the OpenAPI contract and do not require Try API.
+const responsePreviewDocument = parseOpenApiDocument(JSON.stringify({
+  openapi: '3.0.3',
+  info: { title: 'Response previews', version: '1.0.0' },
+  paths: {
+    '/explicit': { get: { operationId: 'getExplicit', responses: {
+      '200': { description: 'Documented response', content: { 'application/json': {
+        schema: { type: 'object', properties: { id: { type: 'integer' } } },
+        example: { id: 42 },
+      } } },
+    } } },
+    '/named-example': { get: { operationId: 'getNamedExample', responses: {
+      '200': { description: 'Named example', content: { 'application/json': {
+        examples: { success: { $ref: '#/components/examples/SuccessPayload' } },
+      } } },
+    } } },
+    '/generated': { get: { operationId: 'getGenerated', responses: {
+      '200': { description: 'Schema-only response', content: { 'application/json': {
+        schema: { $ref: '#/components/schemas/PreviewUser' },
+      } } },
+    } } },
+    '/empty': { get: { operationId: 'getEmpty', responses: { '204': { description: 'No content' } } } },
+  },
+  components: {
+    examples: { SuccessPayload: { summary: 'Successful response', value: { ok: true, count: 3 } } },
+    schemas: {
+      PreviewUser: { type: 'object', required: ['id'], properties: {
+        id: { type: 'integer' }, name: { type: 'string' }, active: { type: 'boolean' },
+        tags: { type: 'array', items: { type: 'string' } },
+      } },
+    },
+  },
+}));
+const responsePreviewData = buildSidebarOpenApiData(
+  responsePreviewDocument,
+  getOpenApiSummary(responsePreviewDocument),
+);
+const explicitPreview = responsePreviewData.operations.find((item) => item.key === 'GET /explicit')?.responses[0]?.examples[0];
+assert.equal(explicitPreview?.source, 'documented');
+assert.deepEqual(JSON.parse(explicitPreview?.value ?? 'null'), { id: 42 });
+const namedPreview = responsePreviewData.operations.find((item) => item.key === 'GET /named-example')?.responses[0]?.examples[0];
+assert.equal(namedPreview?.source, 'documented');
+assert.equal(namedPreview?.name, 'success');
+assert.deepEqual(JSON.parse(namedPreview?.value ?? 'null'), { ok: true, count: 3 });
+const generatedPreview = responsePreviewData.operations.find((item) => item.key === 'GET /generated')?.responses[0]?.examples[0];
+assert.equal(generatedPreview?.source, 'generated');
+assert.deepEqual(JSON.parse(generatedPreview?.value ?? 'null'), { id: 0, name: 'string', active: false, tags: ['string'] });
+const emptyPreview = responsePreviewData.operations.find((item) => item.key === 'GET /empty')?.responses[0];
+assert.deepEqual(emptyPreview?.examples, []);
+
+const swagger2ResponsePreviewDocument = parseOpenApiDocument(JSON.stringify({
+  swagger: '2.0',
+  info: { title: 'Swagger 2 response preview', version: '1.0.0' },
+  paths: { '/legacy': { get: { operationId: 'getLegacy', responses: {
+    '200': { description: 'Legacy example', schema: { type: 'object', properties: { id: { type: 'integer' } } },
+      examples: { 'application/json': { id: 7 } } },
+  } } } },
+}));
+const swagger2ResponsePreview = buildSidebarOpenApiData(
+  swagger2ResponsePreviewDocument,
+  getOpenApiSummary(swagger2ResponsePreviewDocument),
+).operations[0]?.responses[0];
+assert.equal(swagger2ResponsePreview?.examples[0]?.source, 'documented');
+assert.equal(swagger2ResponsePreview?.contentTypes[0], 'application/json');
+assert.deepEqual(JSON.parse(swagger2ResponsePreview?.examples[0]?.value ?? 'null'), { id: 7 });
+
 const swagger2Document = parseOpenApiDocument(JSON.stringify({
   swagger: '2.0',
   info: { title: 'Legacy API', version: '2.4' },
@@ -393,7 +459,8 @@ assert.match(generatedUseCase, /Future<FamilyEntity\?> call\(dynamic param\)/);
 assert.match(generatedUseCase, /throw UnimplementedError\(\);/);
 assert.doesNotMatch(generatedUseCase, /DataState/);
 assert.match(featureTemplates.find((file) => file.key === 'repository')?.content ?? '', /abstract class SentFamilyRepository/);
-assert.match(featureTemplates.find((file) => file.key === 'view')?.content ?? '', /class SentFamilyView extends StatelessWidget/);
+assert.match(featureTemplates.find((file) => file.key === 'view')?.content ?? '', /class sent_family_screen extends StatelessWidget/);
+assert.match(featureTemplates.find((file) => file.key === 'view')?.content ?? '', /const sent_family_screen\(\{super\.key\}\)/);
 
 
 
@@ -481,6 +548,9 @@ assert.match(turnPlan.files.find((file) => file.relativePath === 'domain/reposit
 assert.match(turnPlan.files.find((file) => file.relativePath === 'bindings/turn_binding.dart')?.content ?? '', /GetTurnListUseCase/);
 assert.match(turnPlan.files.find((file) => file.relativePath === 'bindings/turn_binding.dart')?.content ?? '', /cancelTurnRequestsUseCase/);
 assert.match(turnPlan.files.find((file) => file.relativePath === 'presentation/controllers/turn_controller.dart')?.content ?? '', /cancelTurnRequestsUseCase/);
+assert.ok(turnPlan.files.some((file) => file.relativePath === 'presentation/screen/turn_screen.dart'));
+assert.match(turnPlan.files.find((file) => file.relativePath === 'presentation/screen/turn_screen.dart')?.content ?? '', /class turn_screen extends StatelessWidget/);
+assert.ok(!turnPlan.files.some((file) => file.relativePath.startsWith('presentation/views/')));
 
 assert.equal(turnPlan.files.filter((file) => file.relativePath === 'data/Models/turn_list_model.dart').length, 1);
 assert.match(turnPlan.files.find((file) => file.relativePath === 'data/Models/turn_list_model.dart')?.content ?? '', /class TurnListData \{/);
@@ -1037,8 +1107,10 @@ const accessEndpointFile = accessPlan.files.find((file) => file.strategy === 'ap
 assert.match(accessProvider, /urlPath: ApiEndpoints\.access\.enabledAuthorize/);
 assert.match(accessProvider, /key: 'access-edit-role-role-id'/);
 assert.match(accessProvider, /required AccessEditRoleRoleIdParams param/);
-assert.match(accessProvider, /'entityType': param\.entityType/);
+assert.match(accessProvider, /body: \{[\s\S]*'entityType': param\.entityType/);
 assert.match(accessProvider, /if \(param\.title != null\) 'title': param\.title/);
+assert.doesNotMatch(accessProvider, /DioConfig\([\s\S]*?data:/);
+assert.match(accessProvider, /dioConfig: DioConfig\([\s\S]*?\),\s*body: \{/);
 assert.match(accessParams, /final int roleId;/);
 assert.match(accessParams, /final int entityType;/);
 assert.match(accessParams, /final String\? title;/);
@@ -1048,6 +1120,28 @@ assert.match(accessEndpointFile?.apiEndpointsPatch?.members.join('\n') ?? '', /S
 assert.match(accessEndpointFile?.apiEndpointsPatch?.members.join('\n') ?? '', /'\$_v1\/Access\/EditRole\/\$roleId'/);
 assert.ok(!accessPlan.warnings.some((warning) => warning.includes('security requirement')));
 assert.ok(!accessPlan.warnings.some((warning) => warning.includes('enum constraint')));
+
+const rawBodyDocument = parseOpenApiDocument(JSON.stringify({
+  openapi: '3.0.3',
+  info: { title: 'Raw request body', version: '1.0.0' },
+  paths: {
+    '/token': {
+      post: {
+        operationId: 'postToken',
+        requestBody: {
+          required: true,
+          content: { 'application/json': { schema: { type: 'string' } } },
+        },
+        responses: { '200': { description: 'OK' } },
+      },
+    },
+  },
+}));
+const rawBodyPlan = generateOpenApiFeature(rawBodyDocument, getOpenApiSummary(rawBodyDocument).operations, { featureName: 'auth' });
+const rawBodyProvider = rawBodyPlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '';
+assert.match(rawBodyProvider, /body: param\.body/);
+assert.doesNotMatch(rawBodyProvider, /DioConfig\([\s\S]*?data:/);
+assert.match(rawBodyProvider, /dioConfig: DioConfig\([\s\S]*?\),\s*body: param\.body/);
 
 const existingApiEndpoints = `final class ApiEndpoints {
   const ApiEndpoints._();
