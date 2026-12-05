@@ -13,6 +13,7 @@ All notable changes to Dart CleanForge are documented in this file.
 - Corrected generated Model directory casing to `data/models` and changed generated screen widget/constructor names to Dart PascalCase (for example, `AddVehicleScreen`) while retaining snake_case file names.
 - Generate feature-specific screen files and matching PascalCase screen classes for JSON and Swagger flows.
 - Pass request payloads through `_requester.request(body: ...)` instead of placing them inside `DioConfig`.
+- Flatten generated API Provider and Repository method signatures into direct named parameters (for example, `required String phoneNumber`) instead of accepting a generated `...Params param` wrapper. UseCases retain their Params input where required by the project's single-argument `UseCase` contract and forward each field as a named argument.
 - Added response previews directly to API Inspector, without requiring Try API: documented OpenAPI/Swagger examples are shown first, and representative JSON is generated from response schemas when no example is supplied. Preview samples are labeled as documented or generated, support copy, and are clearly distinguished from live server responses.
 - Added regression coverage for OpenAPI 3 inline and referenced examples, schema-derived previews, Swagger 2 response examples, and empty-body responses.
 - Included the existing Swagger UI URL-resolution smoke test in the main `npm test` sequence so the complete regression command covers direct OpenAPI documents and Swagger UI entry points.

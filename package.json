@@ -43,7 +43,7 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile && node out/test/run.js && npm run test:activation && npm run test:swagger-ui && npm run test:sidebar && npm run test:explorer && npm run test:runner && npm run test:runner-sidebar && npm run test:inspector-validation && npm run test:response-preview",
+    "test": "npm run compile && node out/test/run.js && npm run test:activation && npm run test:swagger-ui && npm run test:sidebar && npm run test:explorer && npm run test:runner && npm run test:runner-sidebar && npm run test:inspector-validation && npm run test:response-preview && npm run test:params-flattening",
     "package": "npx @vscode/vsce package --allow-missing-repository",
     "test:activation": "node scripts/activation-smoke.cjs",
     "test:swagger-ui": "node scripts/swagger-ui-smoke.cjs",
@@ -52,7 +52,8 @@
     "test:runner": "node scripts/api-runner-smoke.cjs",
     "test:runner-sidebar": "node scripts/runner-sidebar-smoke.cjs",
     "test:inspector-validation": "node scripts/inspector-validation-smoke.cjs",
-    "test:response-preview": "node scripts/response-preview-smoke.cjs"
+    "test:response-preview": "node scripts/response-preview-smoke.cjs",
+    "test:params-flattening": "node scripts/params-flattening-smoke.cjs"
   },
   "contributes": {
     "commands": [

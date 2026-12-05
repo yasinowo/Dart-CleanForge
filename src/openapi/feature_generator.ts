@@ -196,38 +196,35 @@ export function generateOpenApiFeature(
     bindingRegistrations.push(useCase.registration);
   }
 
-  const providerParamImports = unique(operations.filter((operation) => operation.useParamsClass)
-    .map((operation) => `import '${relativeImport(`data/datasources/${featureName}_api_provider.dart`, `param/${toSnakeCase(operationParamsBaseName(operation))}_param.dart`)}';`)).sort();
+  const providerBodyImports = unique(operations
+    .filter((operation) => operation.requestBody?.bodyModelPath)
+    .map((operation) => `import '${relativeImport(`data/datasources/${featureName}_api_provider.dart`, operation.requestBody!.bodyModelPath!)}';`)).sort();
   const providerImports = [
     "import '../../../../app/api_network/api_client.dart';",
     "import '../../../../app/api_network/api_endpoints.dart';",
     "import '../../../../app/api_network/cancelable_api_requester.dart';",
     "import '../../../../app/api_network/classes/cresponse.dart';",
-    ...providerParamImports,
+    ...providerBodyImports,
   ];
   const entityImports = unique(operations.flatMap((operation) => operation.response.kind === 'model'
     ? [`import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `domain/entities/${toSnakeCase(operation.response.modelBaseName ?? '')}_entity.dart`)}';`]
     : [])).sort();
   const modelImports = unique(operations.filter((operation) => operation.response.kind === 'model')
     .map((operation) => `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `data/models/${toSnakeCase(operation.response.modelBaseName ?? '')}_model.dart`)}';`)).sort();
-  const paramsImports = unique(operations.filter((operation) => operation.useParamsClass)
-    .map((operation) => `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `param/${toSnakeCase(operationParamsBaseName(operation))}_param.dart`)}';`)).sort();
-  const requestBodyImports = unique(operations.filter((operation) => !operation.useParamsClass && operation.requestBody?.bodyModelPath)
+  const requestBodyImports = unique(operations
+    .filter((operation) => operation.requestBody?.bodyModelPath)
     .map((operation) => `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', operation.requestBody!.bodyModelPath!)}';`)).sort();
   const repositoryImports = unique([
     "import '../../../../app/api_network/api_exception.dart';",
     "import '../../../../app/api_network/classes/cresponse.dart';",
     ...entityImports,
     `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `domain/repositories/${featureName}_repository.dart`)}';`,
-    ...paramsImports,
     ...requestBodyImports,
     `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `data/datasources/${featureName}_api_provider.dart`)}';`,
     ...modelImports,
   ]);
   const repositoryInterfaceImports = unique([
-    ...operations.filter((operation) => operation.useParamsClass)
-      .map((operation) => `import '${relativeImport(`domain/repositories/${featureName}_repository.dart`, `param/${toSnakeCase(operationParamsBaseName(operation))}_param.dart`)}';`),
-    ...operations.filter((operation) => !operation.useParamsClass && operation.requestBody?.bodyModelPath)
+    ...operations.filter((operation) => operation.requestBody?.bodyModelPath)
       .map((operation) => `import '${relativeImport(`domain/repositories/${featureName}_repository.dart`, operation.requestBody!.bodyModelPath!)}';`),
     ...operations.filter((operation) => operation.response.kind === 'model')
       .map((operation) => `import '${relativeImport(`domain/repositories/${featureName}_repository.dart`, `domain/entities/${toSnakeCase(operation.response.modelBaseName ?? '')}_entity.dart`)}';`),
@@ -927,9 +924,7 @@ function renderProviderMethod(operation: OperationInput, featureName: string): s
   const params = operation.parameters;
   const signature = params.length === 0
     ? `  Future<CResponse> ${operation.dartName}()`
-    : operation.useParamsClass
-      ? `  Future<CResponse> ${operation.dartName}({\n    required ${operationParamsBaseName(operation)}Params param,\n  })`
-      : `  Future<CResponse> ${operation.dartName}({\n${params.map((parameter) => `    ${parameter.required ? 'required ' : ''}${parameter.dartType} ${parameter.dartName}${parameter.defaultValue !== undefined ? ` = ${parameter.defaultValue}` : ''},`).join('\n')}\n  })`;
+    : `  Future<CResponse> ${operation.dartName}({\n${params.map((parameter) => `    ${parameter.required ? 'required ' : ''}${parameter.dartType} ${parameter.dartName}${parameter.defaultValue !== undefined ? ` = ${parameter.defaultValue}` : ''},`).join('\n')}\n  })`;
 
   const endpointParameters = params.filter((parameter) => parameter.location === 'path' || parameter.location === 'query');
   const endpointArgs = endpointParameters.map((parameter) => `          ${parameter.dartName}: ${operationParameterExpression(operation, parameter)},`).join('\n');
@@ -964,8 +959,8 @@ function renderBodyFieldEntry(operation: OperationInput, parameter: OperationPar
   return `        ${guard}'${escapeDart(parameter.name)}': ${value},`;
 }
 
-function operationParameterExpression(operation: OperationInput, parameter: OperationParameter): string {
-  return operation.useParamsClass ? `param.${parameter.dartName}` : parameter.dartName;
+function operationParameterExpression(_operation: OperationInput, parameter: OperationParameter): string {
+  return parameter.dartName;
 }
 
 function renderApiEndpointMember(operation: OperationInput, prefix: string): string {
@@ -1077,9 +1072,9 @@ function renderRepositoryMethod(operation: OperationInput): string {
 function renderRepositoryImplMethod(operation: OperationInput, _featureName: string): string {
   const returnType = responseReturnType(operation.response);
   const params = repositoryParameter(operation);
-  const callArgs = operation.useParamsClass
-    ? '      param: param,'
-    : operation.parameters.map((parameter) => `      ${parameter.dartName}: ${parameter.dartName},`).join('\n');
+  const callArgs = operation.parameters
+    .map((parameter) => `      ${parameter.dartName}: ${parameter.dartName},`)
+    .join('\n');
   const apiCall = `apiProvider.${operation.dartName}(${callArgs ? `\n${callArgs}\n    ` : ''})`;
   const responseCheck = '    if (!response.isSuccess) throw ApiException.fromResponse(response);';
 
@@ -1149,11 +1144,12 @@ function renderUseCase(
     : operation.parameters.length === 1
       ? operation.parameters[0].dartType
       : 'NoParams';
-  const callArg = operation.parameters.length === 0
+  const callArgs = operation.parameters.length === 0
     ? ''
-    : operation.useParamsClass
-      ? 'param: param'
-      : `${operation.parameters[0].dartName}: param`;
+    : operation.parameters.map((parameter) => {
+      const value = operation.useParamsClass ? `param.${parameter.dartName}` : 'param';
+      return `      ${parameter.dartName}: ${value},`;
+    }).join('\n');
   const returnType = responseReturnType(operation.response);
   const repositoryImport = `../repositories/${toSnakeCase(featureClassName)}_repository.dart`;
   const entityImport = operation.response.kind === 'model'
@@ -1173,7 +1169,10 @@ function renderUseCase(
     `import '${repositoryImport}';`,
   ];
   const constructor = `${useCaseClassName}(this.${repositoryName});`;
-  const body = `  @override\n  Future<${returnType}> call(${paramType} param) {\n    return ${repositoryName}.${operation.dartName}(${callArg});\n  }`;
+  const repositoryCall = callArgs
+    ? `\n${callArgs}\n    `
+    : '';
+  const body = `  @override\n  Future<${returnType}> call(${paramType} param) {\n    return ${repositoryName}.${operation.dartName}(${repositoryCall});\n  }`;
   const coreImports = imports.filter((item) => item.includes('/core/'));
   const featureImports = imports.filter((item) => !coreImports.includes(item));
   const importHeader = [coreImports.join('\n'), featureImports.join('\n')].filter(Boolean).join('\n\n');
@@ -1285,10 +1284,12 @@ function renderView(featureClassName: string): string {
 
 function repositoryParameter(operation: OperationInput): string {
   if (operation.parameters.length === 0) return '';
-  const parameters = operation.useParamsClass
-    ? [`required ${operationParamsBaseName(operation)}Params param,`]
-    : [`${operation.parameters[0].required ? 'required ' : ''}${operation.parameters[0].dartType} ${operation.parameters[0].dartName},`];
-  return `{\n${parameters.map((parameter) => `    ${parameter}`).join('\n')}\n  }`;
+  const parameters = operation.parameters.map((parameter) => {
+    const required = parameter.required && parameter.defaultValue === undefined ? 'required ' : '';
+    const defaultValue = parameter.defaultValue !== undefined ? ` = ${parameter.defaultValue}` : '';
+    return `    ${required}${parameter.dartType} ${parameter.dartName}${defaultValue},`;
+  });
+  return `{\n${parameters.join('\n')}\n  }`;
 }
 
 function buildRequestKey(featureName: string, operationName: string): string {
