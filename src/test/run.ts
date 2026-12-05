@@ -1173,9 +1173,14 @@ const rawBodyDocument = parseOpenApiDocument(JSON.stringify({
 }));
 const rawBodyPlan = generateOpenApiFeature(rawBodyDocument, getOpenApiSummary(rawBodyDocument).operations, { featureName: 'auth' });
 const rawBodyProvider = rawBodyPlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '';
-assert.match(rawBodyProvider, /body: param\.body/);
+assert.match(rawBodyProvider, /required String body/);
+assert.match(rawBodyProvider, /body: body/);
 assert.doesNotMatch(rawBodyProvider, /DioConfig\([\s\S]*?data:/);
-assert.match(rawBodyProvider, /dioConfig: DioConfig\([\s\S]*?\),\s*body: param\.body/);
+const rawBodyConfigStart = rawBodyProvider.indexOf('dioConfig: DioConfig(');
+const rawBodyConfigEnd = rawBodyProvider.indexOf('),\n      body:', rawBodyConfigStart);
+assert.ok(rawBodyConfigStart >= 0 && rawBodyConfigEnd > rawBodyConfigStart, 'raw body must follow the closed DioConfig argument');
+assert.doesNotMatch(rawBodyProvider.slice(rawBodyConfigStart, rawBodyConfigEnd), /\bbody:/);
+assert.match(rawBodyProvider, /dioConfig: DioConfig\([\s\S]*?\),\s*body: body/);
 
 const existingApiEndpoints = `final class ApiEndpoints {
   const ApiEndpoints._();

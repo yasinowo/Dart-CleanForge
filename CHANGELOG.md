@@ -10,6 +10,7 @@ All notable changes to Dart CleanForge are documented in this file.
 
 ## Unreleased
 
+- Updated the raw scalar request-body regression test for flattened API parameters: the generated Provider accepts `required String body` and forwards it as `_requester.request(body: body)` outside `DioConfig`.
 - Corrected generated Model directory casing to `data/models` and changed generated screen widget/constructor names to Dart PascalCase (for example, `AddVehicleScreen`) while retaining snake_case file names.
 - Generate feature-specific screen files and matching PascalCase screen classes for JSON and Swagger flows.
 - Pass request payloads through `_requester.request(body: ...)` instead of placing them inside `DioConfig`.
