@@ -1,8 +1,3 @@
-## Unreleased
-
-- Generate feature-specific screen files and matching snake_case screen classes for JSON and Swagger flows.
-- Pass request payloads through `_requester.request(body: ...)` instead of placing them inside `DioConfig`.
-
 # Changelog
 
 ## 0.6.1
@@ -14,6 +9,10 @@
 All notable changes to Dart CleanForge are documented in this file.
 
 ## Unreleased
+
+- Corrected generated Model directory casing to `data/models` and changed generated screen widget/constructor names to Dart PascalCase (for example, `AddVehicleScreen`) while retaining snake_case file names.
+- Generate feature-specific screen files and matching PascalCase screen classes for JSON and Swagger flows.
+- Pass request payloads through `_requester.request(body: ...)` instead of placing them inside `DioConfig`.
 - Added response previews directly to API Inspector, without requiring Try API: documented OpenAPI/Swagger examples are shown first, and representative JSON is generated from response schemas when no example is supplied. Preview samples are labeled as documented or generated, support copy, and are clearly distinguished from live server responses.
 - Added regression coverage for OpenAPI 3 inline and referenced examples, schema-derived previews, Swagger 2 response examples, and empty-body responses.
 - Included the existing Swagger UI URL-resolution smoke test in the main `npm test` sequence so the complete regression command covers direct OpenAPI documents and Swagger UI entry points.
@@ -32,9 +31,9 @@ All notable changes to Dart CleanForge are documented in this file.
 - Improved keyboard focus visibility, narrow-sidebar wrapping, and spacing without changing existing generator or API Runner behavior.
 - Added sidebar regression assertions for the updated layout and default collapsed settings.
 - Updated generated RepositoryImpl methods to rely on `response.innerDataValue` null checks for nullable payloads instead of inspecting `response.data` for a missing envelope key.
-- Changed the default generated Model directory from `data/model` to `data/Models` for both JSON and OpenAPI generation, including generated imports and project settings.
+- Changed the default generated Model directory from `data/model` to `data/models` for both JSON and OpenAPI generation, including generated imports and project settings.
 - Pinned selected APIs to the top of the OpenAPI View list and kept their relative order stable as the selection changes.
-- Added regression coverage for the nullable RepositoryImpl output, `data/Models` paths, and selected-API ordering.
+- Added regression coverage for the nullable RepositoryImpl output, `data/models` paths, and selected-API ordering.
 - Improved API Runner discoverability: API Inspector now exposes a prominent **Try API** shortcut and a dedicated, highlighted Try API panel near the top of the inspector.
 - Clarified no-input operations with an explicit direct-execution message, renamed the primary action to **Execute request**, and added a one-click shortcut to manage the Bearer token.
 - Reworked Saved Requests into a clearly labeled preset card. Load/Delete stay disabled until a preset is selected, empty states explain how to save the first preset, and save/load/delete actions show inline feedback.

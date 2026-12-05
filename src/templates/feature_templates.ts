@@ -1,4 +1,4 @@
-import { toSnakeCase } from '../generator/naming';
+import { toPascalCase } from '../generator/naming';
 
 export interface FeatureTemplateOptions {
   featureClassName: string;
@@ -31,7 +31,7 @@ export function renderFeatureTemplates(options: FeatureTemplateOptions): Feature
   } = options;
 
   const useCaseClassName = `${featureClassName}Get${modelClassName}Usecase`;
-  const screenClassName = `${toSnakeCase(featureClassName)}_screen`;
+  const screenClassName = `${toPascalCase(featureClassName)}Screen`;
 
   return [
     {

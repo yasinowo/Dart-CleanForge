@@ -154,7 +154,7 @@
         },
         "dartCleanForge.dataModelPath": {
           "type": "string",
-          "default": "data/Models",
+          "default": "data/models",
           "description": "Feature-relative path for generated model files."
         },
         "dartCleanForge.entityPath": {

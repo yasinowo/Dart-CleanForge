@@ -126,7 +126,7 @@ export function generateOpenApiFeature(
   for (const operation of operations) {
     if (operation.response.kind === 'model' && operation.response.parsedSchema && operation.response.modelBaseName) {
       const modelBase = operation.response.modelBaseName;
-      const modelPath = `data/Models/${toSnakeCase(modelBase)}_model.dart`;
+      const modelPath = `data/models/${toSnakeCase(modelBase)}_model.dart`;
       const entityPath = `domain/entities/${toSnakeCase(modelBase)}_entity.dart`;
       const generatorOptions: GeneratorOptions = {
         modelSuffix,
@@ -209,7 +209,7 @@ export function generateOpenApiFeature(
     ? [`import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `domain/entities/${toSnakeCase(operation.response.modelBaseName ?? '')}_entity.dart`)}';`]
     : [])).sort();
   const modelImports = unique(operations.filter((operation) => operation.response.kind === 'model')
-    .map((operation) => `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `data/Models/${toSnakeCase(operation.response.modelBaseName ?? '')}_model.dart`)}';`)).sort();
+    .map((operation) => `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `data/models/${toSnakeCase(operation.response.modelBaseName ?? '')}_model.dart`)}';`)).sort();
   const paramsImports = unique(operations.filter((operation) => operation.useParamsClass)
     .map((operation) => `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `param/${toSnakeCase(operationParamsBaseName(operation))}_param.dart`)}';`)).sort();
   const requestBodyImports = unique(operations.filter((operation) => !operation.useParamsClass && operation.requestBody?.bodyModelPath)
@@ -1279,7 +1279,7 @@ function renderController(featureClassName: string, operations: OperationInput[]
 }
 
 function renderView(featureClassName: string): string {
-  const screenClassName = `${toSnakeCase(featureClassName)}_screen`;
+  const screenClassName = `${toPascalCase(featureClassName)}Screen`;
   return `import 'package:flutter/material.dart';\n\nclass ${screenClassName} extends StatelessWidget {\n  const ${screenClassName}({super.key});\n\n  @override\n  Widget build(BuildContext context) {\n    return const SizedBox.shrink();\n  }\n}\n`;
 }
 

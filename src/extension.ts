@@ -373,7 +373,7 @@ function readSettings(): ExtensionSettings {
   const config = vscode.workspace.getConfiguration('dartCleanForge');
   return {
     featuresRoot: config.get('featuresRoot', 'lib/features'),
-    dataModelPath: config.get('dataModelPath', 'data/Models'),
+    dataModelPath: config.get('dataModelPath', 'data/models'),
     entityPath: config.get('entityPath', 'domain/entities'),
     dataSourcePath: config.get('dataSourcePath', 'data/datasources'),
     repositoryImplPath: config.get('repositoryImplPath', 'data/repositories_impl'),
