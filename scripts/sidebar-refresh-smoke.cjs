@@ -67,6 +67,7 @@ assert.equal(typeof receiveMessageHandler, 'function', 'Sidebar message handler 
 assert.match(renderedHtml, /Generator Settings/, 'Sidebar must expose primary generator settings inside the view');
 assert.match(renderedHtml, /Ignored response envelope fields/, 'Sidebar must explain response envelope ignore fields');
 assert.match(renderedHtml, /lib\/app\/api_network\/api_endpoints\.dart/, 'Sidebar must show the default ApiEndpoints path');
+assert.match(renderedHtml, /lib\/app\/api_network\/api_request_keys\.dart/, 'Sidebar must show the default ApiRequestKeys path');
 
 function assertWebviewScriptsCompile(html, label) {
   const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
@@ -80,11 +81,13 @@ assertWebviewScriptsCompile(renderedHtml, 'Disconnected sidebar');
     type: 'savePrimarySettings',
     featuresRoot: 'lib/modules',
     apiEndpointsPath: 'lib/network/api_endpoints.dart',
+    apiRequestKeysPath: 'lib/network/api_request_keys.dart',
     apiEndpointPrefix: '$apiV1',
     ignoreFields: ['isSuccess', 'message', 'traceId'],
   });
   assert.equal(configurationState.get('featuresRoot'), 'lib/modules');
   assert.equal(configurationState.get('swaggerApiEndpointsPath'), 'lib/network/api_endpoints.dart');
+  assert.equal(configurationState.get('swaggerApiRequestKeysPath'), 'lib/network/api_request_keys.dart');
   assert.equal(configurationState.get('swaggerApiEndpointPrefix'), '$apiV1');
   assert.deepEqual(configurationState.get('swaggerResponseEnvelopeIgnoreFields'), ['isSuccess', 'message', 'traceId']);
   assert.match(renderedHtml, /lib\/modules/, 'Saved settings must re-render inside the sidebar');

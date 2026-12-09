@@ -8,6 +8,7 @@ import { generateOpenApiFeature } from '../openapi/feature_generator';
 import { extractDartClassMember, hashDartMember, isUnmodifiedGeneratedFile, mergeDartClassMembers, mergeDartMethodBody } from '../openapi/safe_merge';
 import { buildSidebarOpenApiData, getOperationSelectionKey } from '../sidebar/sidebar_data';
 import { mergeApiEndpointsSource } from '../openapi/api_endpoints_merge';
+import { mergeApiRequestKeysSource, renderApiRequestKeysSource } from '../openapi/api_request_keys_merge';
 import {
   collectOpenApiSchemaSearchTerms,
   describeOpenApiSchemaType,
@@ -544,13 +545,28 @@ assert.ok(turnPlan.files.some((file) => file.relativePath === 'domain/repositori
 assert.ok(turnPlan.files.some((file) => file.relativePath === 'data/repositories_impl/turn_repository_impl.dart'));
 assert.ok(turnPlan.files.some((file) => file.relativePath === 'param/turn_list_param.dart'));
 assert.match(turnPlan.files.find((file) => file.relativePath === 'param/turn_list_param.dart')?.content ?? '', /class TurnListParams/);
-assert.match(turnPlan.files.find((file) => file.relativePath === 'data/datasources/turn_api_provider.dart')?.content ?? '', /key: 'turn-list'/);
+const turnProvider = turnPlan.files.find((file) => file.relativePath === 'data/datasources/turn_api_provider.dart')?.content ?? '';
+assert.match(turnProvider, /import ['"][^'"]*api_request_keys\.dart['"];/);
+assert.match(turnProvider, /key: ApiRequestKeys\.turn\.list,/);
+assert.match(turnProvider, /key: ApiRequestKeys\.turn\.detail,/);
+assert.match(turnProvider, /key: ApiRequestKeys\.turn\.revoke,/);
+assert.doesNotMatch(turnProvider, /\bkey:\s*['"]/);
+const turnRequestKeysFile = turnPlan.files.find((file) => file.strategy === 'apiRequestKeys');
+assert.ok(turnRequestKeysFile?.apiRequestKeysPatch);
+assert.equal(turnRequestKeysFile.relativePath, 'lib/app/api_network/api_request_keys.dart');
+const turnRequestKeysSource = renderApiRequestKeysSource(turnRequestKeysFile.apiRequestKeysPatch);
+assert.match(turnRequestKeysSource, /static const Turn turn = Turn\(\);/);
+assert.match(turnRequestKeysSource, /String get list => 'turn-list';/);
+assert.match(turnRequestKeysSource, /String get detail => 'turn-detail';/);
+assert.match(turnRequestKeysSource, /String get revoke => 'turn-revoke';/);
 assert.match(turnPlan.files.find((file) => file.relativePath === 'data/datasources/turn_api_provider.dart')?.content ?? '', /ApiEndpoints\.turn\./);
 assert.ok(turnPlan.files.some((file) => file.strategy === 'apiEndpoints' && file.relativePath === 'lib/app/api_network/api_endpoints.dart'));
 assert.match(turnPlan.files.find((file) => file.relativePath === 'data/datasources/turn_api_provider.dart')?.content ?? '', /Method\.post/);
 assert.match(turnPlan.files.find((file) => file.relativePath === 'data/repositories_impl/turn_repository_impl.dart')?.content ?? '', /innerDataList/);
 assert.match(turnPlan.files.find((file) => file.relativePath === 'data/repositories_impl/turn_repository_impl.dart')?.content ?? '', /innerDataMap/);
-assert.match(turnPlan.files.find((file) => file.relativePath === 'data/repositories_impl/turn_repository_impl.dart')?.content ?? '', /ApiException\.fromResponse\(response\)/);
+const turnRepositoryImpl = turnPlan.files.find((file) => file.relativePath === 'data/repositories_impl/turn_repository_impl.dart')?.content ?? '';
+assert.match(turnRepositoryImpl, /ApiException\.fromResponse\(response: response\)/);
+assert.doesNotMatch(turnRepositoryImpl, /ApiException\.fromResponse\(response\)/);
 assert.match(turnPlan.files.find((file) => file.relativePath === 'domain/repositories/turn_repository.dart')?.content ?? '', /Future<void> revokeTurn/);
 assert.match(turnPlan.files.find((file) => file.relativePath === 'bindings/turn_binding.dart')?.content ?? '', /GetTurnListUseCase/);
 assert.match(turnPlan.files.find((file) => file.relativePath === 'bindings/turn_binding.dart')?.content ?? '', /cancelTurnRequestsUseCase/);
@@ -652,7 +668,14 @@ assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'dat
 assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '', /required String username/);
 assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '', /'username': username/);
 assert.doesNotMatch(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '', /LoginParams param/);
-assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/repositories_impl/auth_repository_impl.dart')?.content ?? '', /username: username/);
+const loginRepositoryImpl = swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/repositories_impl/auth_repository_impl.dart')?.content ?? '';
+assert.match(loginRepositoryImpl, /required LoginParams param/);
+assert.match(loginRepositoryImpl, /username: param\.username/);
+assert.match(loginRepositoryImpl, /password: param\.password/);
+const loginRepository = swagger2FeaturePlan.files.find((file) => file.relativePath === 'domain/repositories/auth_repository.dart')?.content ?? '';
+assert.match(loginRepository, /required LoginParams param/);
+const loginUseCase = swagger2FeaturePlan.files.find((file) => file.relativePath === 'domain/usecases/login_usecase.dart')?.content ?? '';
+assert.match(loginUseCase, /login\(\s*param: param/);
 assert.doesNotMatch(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/repositories_impl/auth_repository_impl.dart')?.content ?? '', /param: param/);
 assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'domain/repositories/auth_repository.dart')?.content ?? '', /Future<LoginResponseEntity> login/);
 
@@ -948,15 +971,16 @@ assert.match(createUserProvider, /'name': name/);
 assert.match(createUserProvider, /if \(age != null\) 'age': age/);
 assert.doesNotMatch(createUserProvider, /UserParams param/);
 assert.match(createUserProvider, /needToken: false/);
-assert.match(createUserRepositoryImpl, /tenantId: tenantId/);
-assert.match(createUserRepositoryImpl, /name: name/);
-assert.match(createUserRepositoryImpl, /age: age/);
-assert.doesNotMatch(createUserRepositoryImpl, /param: param/);
-assert.match(createUserRepository, /Future<UserEntity> createUser\(\{[\s\S]*required String tenantId,[\s\S]*required String name,[\s\S]*int\? age,[\s\S]*Map<String, String>\? attributes,/);
-assert.doesNotMatch(createUserRepository, /UserParams param/);
+assert.match(createUserRepositoryImpl, /required UserParams param/);
+assert.match(createUserRepositoryImpl, /tenantId: param\.tenantId/);
+assert.match(createUserRepositoryImpl, /name: param\.name/);
+assert.match(createUserRepositoryImpl, /age: param\.age/);
+assert.match(createUserRepositoryImpl, /attributes: param\.attributes/);
+assert.match(createUserRepository, /Future<UserEntity> createUser\(\{\s*required UserParams param,/);
+assert.match(createUserRepository, /import .*user_param\.dart/);
 const createUserUseCase = requestBodyPlan.files.find((file) => file.relativePath === 'domain/usecases/create_user_usecase.dart')?.content ?? '';
-assert.match(createUserUseCase, /name: param\.name/);
-assert.match(createUserUseCase, /age: param\.age/);
+assert.match(createUserUseCase, /param: param/);
+assert.doesNotMatch(createUserUseCase, /name: param\.name/);
 assert.doesNotMatch(createUserRepository, /ErrorResponseEntity/);
 const userResponseModel = requestBodyPlan.files.find((file) => file.relativePath === 'data/models/user_model.dart')?.content ?? '';
 const userResponseEntity = requestBodyPlan.files.find((file) => file.relativePath === 'domain/entities/user_entity.dart')?.content ?? '';
@@ -1040,9 +1064,55 @@ const queryArrayParams = queryArrayPlan.files.find((file) => file.relativePath =
 assert.match(queryArrayParams, /final String pathId;/);
 assert.match(queryArrayParams, /final int queryId;/);
 assert.match(queryArrayProvider, /ApiEndpoints\.items\.items/);
+const queryArrayRepository = queryArrayPlan.files.find((file) => file.relativePath === 'domain/repositories/items_repository.dart')?.content ?? '';
+const queryArrayRepositoryImpl = queryArrayPlan.files.find((file) => file.relativePath === 'data/repositories_impl/items_repository_impl.dart')?.content ?? '';
+const queryArrayUseCase = queryArrayPlan.files.find((file) => file.relativePath === 'domain/usecases/get_items_usecase.dart')?.content ?? '';
+assert.match(queryArrayRepository, /required GetItemsParams param/);
+assert.match(queryArrayRepositoryImpl, /required GetItemsParams param/);
+assert.match(queryArrayRepositoryImpl, /pathId: param\.pathId/);
+assert.match(queryArrayRepositoryImpl, /queryId: param\.queryId/);
+assert.match(queryArrayRepositoryImpl, /tags: param\.tags/);
+assert.match(queryArrayUseCase, /param: param/);
 const queryArrayEndpoints = queryArrayPlan.files.find((file) => file.strategy === 'apiEndpoints')?.apiEndpointsPatch?.members.join('\n') ?? '';
 assert.match(queryArrayEndpoints, /Uri\(/);
 assert.match(queryArrayEndpoints, /'tags': tags\.map\(\(value\) => value\.toString\(\)\)\.toList\(\)/);
+
+const loungePathDocument = parseOpenApiDocument(JSON.stringify({
+  openapi: '3.0.3',
+  info: { title: 'Lounge path params', version: '1.0.0' },
+  paths: {
+    '/lounge/{loungeId}/shifts/by-vehicle/{vehicleId}': {
+      get: {
+        operationId: 'getLoungeLoungeIdShiftsByVehicleVehicleId',
+        parameters: [
+          { name: 'loungeId', in: 'path', required: true, schema: { type: 'integer' } },
+          { name: 'vehicleId', in: 'path', required: true, schema: { type: 'integer' } },
+        ],
+        responses: { '200': { description: 'OK', content: { 'application/json': { schema: { type: 'string' } } } } },
+      },
+    },
+  },
+}));
+const loungePathPlan = generateOpenApiFeature(loungePathDocument, getOpenApiSummary(loungePathDocument).operations, { featureName: 'terminal_shift' });
+const loungeParams = loungePathPlan.files.find((file) => file.relativePath === 'param/lounge_lounge_id_shifts_by_vehicle_vehicle_id_param.dart')?.content ?? '';
+const loungeUseCase = loungePathPlan.files.find((file) => file.relativePath === 'domain/usecases/get_lounge_lounge_id_shifts_by_vehicle_vehicle_id_usecase.dart')?.content ?? '';
+const loungeRepository = loungePathPlan.files.find((file) => file.relativePath === 'domain/repositories/terminal_shift_repository.dart')?.content ?? '';
+const loungeRepositoryImpl = loungePathPlan.files.find((file) => file.relativePath === 'data/repositories_impl/terminal_shift_repository_impl.dart')?.content ?? '';
+const loungeProvider = loungePathPlan.files.find((file) => file.relativePath === 'data/datasources/terminal_shift_api_provider.dart')?.content ?? '';
+const loungeRequestKeys = loungePathPlan.files.find((file) => file.strategy === 'apiRequestKeys')?.apiRequestKeysPatch?.members.join('\n') ?? '';
+assert.match(loungeParams, /final int loungeId;/);
+assert.match(loungeParams, /final int vehicleId;/);
+assert.match(loungeUseCase, /call\(LoungeLoungeIdShiftsByVehicleVehicleIdParams param\)/);
+assert.match(loungeUseCase, /terminalShiftRepository\.getLoungeLoungeIdShiftsByVehicleVehicleId\(\s*param: param/);
+assert.match(loungeRepository, /getLoungeLoungeIdShiftsByVehicleVehicleId\(\{\s*required LoungeLoungeIdShiftsByVehicleVehicleIdParams param/);
+assert.match(loungeRepositoryImpl, /getLoungeLoungeIdShiftsByVehicleVehicleId\(\{\s*required LoungeLoungeIdShiftsByVehicleVehicleIdParams param/);
+assert.match(loungeRepositoryImpl, /loungeId: param\.loungeId/);
+assert.match(loungeRepositoryImpl, /vehicleId: param\.vehicleId/);
+assert.match(loungeProvider, /key: ApiRequestKeys\.terminalShift\.loungeLoungeIdShiftsByVehicleVehicleId/);
+assert.match(loungeRequestKeys, /String get loungeLoungeIdShiftsByVehicleVehicleId => 'terminal_shift-lounge-lounge-id-shifts-by-vehicle-vehicle-id';/);
+assert.match(loungeProvider, /required int loungeId/);
+assert.match(loungeProvider, /required int vehicleId/);
+assert.match(loungeProvider, /ApiEndpoints\.terminalShift\.loungeLoungeIdShiftsByVehicle\(\s*loungeId: loungeId,[\s\S]*vehicleId: vehicleId/);
 
 const deepObjectQueryDocument = parseOpenApiDocument(JSON.stringify({
   openapi: '3.0.3',
@@ -1135,8 +1205,9 @@ const accessPlan = generateOpenApiFeature(accessDocument, getOpenApiSummary(acce
 const accessProvider = accessPlan.files.find((file) => file.relativePath === 'data/datasources/access_api_provider.dart')?.content ?? '';
 const accessParams = accessPlan.files.find((file) => file.relativePath === 'param/access_edit_role_role_id_param.dart')?.content ?? '';
 const accessEndpointFile = accessPlan.files.find((file) => file.strategy === 'apiEndpoints');
+const accessRequestKeysFile = accessPlan.files.find((file) => file.strategy === 'apiRequestKeys');
 assert.match(accessProvider, /urlPath: ApiEndpoints\.access\.enabledAuthorize/);
-assert.match(accessProvider, /key: 'access-edit-role-role-id'/);
+assert.match(accessProvider, /key: ApiRequestKeys\.access\.editRoleRoleId/);
 assert.match(accessProvider, /required int roleId/);
 assert.match(accessProvider, /required int entityType/);
 assert.match(accessProvider, /String\? title/);
@@ -1149,6 +1220,9 @@ assert.match(accessParams, /final int roleId;/);
 assert.match(accessParams, /final int entityType;/);
 assert.match(accessParams, /final String\? title;/);
 assert.ok(accessEndpointFile?.apiEndpointsPatch);
+assert.ok(accessRequestKeysFile?.apiRequestKeysPatch);
+assert.equal(accessRequestKeysFile?.relativePath, 'lib/app/api_network/api_request_keys.dart');
+assert.match(accessRequestKeysFile?.apiRequestKeysPatch?.members.join('\n') ?? '', /String get editRoleRoleId => 'access-edit-role-role-id';/);
 assert.match(accessEndpointFile?.apiEndpointsPatch?.members.join('\n') ?? '', /String get enabledAuthorize => '\$_v1\/Access\/EnabledAuthorize';/);
 assert.match(accessEndpointFile?.apiEndpointsPatch?.members.join('\n') ?? '', /String editRole\(\{/);
 assert.match(accessEndpointFile?.apiEndpointsPatch?.members.join('\n') ?? '', /'\$_v1\/Access\/EditRole\/\$roleId'/);
@@ -1214,6 +1288,27 @@ const manualAccessMerged = mergeApiEndpointsSource(manualAccessSource, accessEnd
 assert.match(manualAccessMerged.content, /enabledAuthorize => 'manual-path'/);
 assert.match(manualAccessMerged.content, /customManualEndpoint/);
 assert.match(manualAccessMerged.content, /String editRole/);
+
+const newRequestKeysSource = renderApiRequestKeysSource(accessRequestKeysFile!.apiRequestKeysPatch!);
+assert.match(newRequestKeysSource, /final class ApiRequestKeys/);
+assert.match(newRequestKeysSource, /static const Access access = Access\(\);/);
+assert.match(newRequestKeysSource, /String get editRoleRoleId => 'access-edit-role-role-id';/);
+const existingRequestKeys = `final class ApiRequestKeys {
+  const ApiRequestKeys._();
+  static const Splash splash = Splash();
+}
+
+final class Splash {
+  const Splash();
+  String get checkUpdate => 'splash-common-app-check-update-1-(version)';
+}
+`;
+const mergedRequestKeys = mergeApiRequestKeysSource(existingRequestKeys, accessRequestKeysFile!.apiRequestKeysPatch!);
+assert.equal(mergedRequestKeys.error, undefined);
+assert.match(mergedRequestKeys.content, /static const Access access = Access\(\);/);
+assert.match(mergedRequestKeys.content, /String get editRoleRoleId => 'access-edit-role-role-id';/);
+const mergedRequestKeysAgain = mergeApiRequestKeysSource(mergedRequestKeys.content, accessRequestKeysFile!.apiRequestKeysPatch!);
+assert.equal(mergedRequestKeysAgain.content, mergedRequestKeys.content);
 
 // Configurable envelope ignore fields must not leak transport metadata into generated models.
 const customEnvelopeDocument = parseOpenApiDocument(JSON.stringify({

@@ -46,12 +46,15 @@ const repositoryImpl = file('data/repositories_impl/users_repository_impl.dart')
 const useCase = file('domain/usecases/create_user_usecase.dart');
 const params = file('param/user_param.dart');
 
-for (const generated of [provider, repository, repositoryImpl]) {
+for (const generated of [provider]) {
   assert.match(generated, /required String tenantId/);
   assert.match(generated, /required String name/);
   assert.match(generated, /int\? age/);
   assert.match(generated, /bool\? active/);
   assert.doesNotMatch(generated, /UserParams param/);
+}
+for (const generated of [repository, repositoryImpl]) {
+  assert.match(generated, /required UserParams param/);
 }
 
 assert.match(provider, /'name': name/);
@@ -63,13 +66,11 @@ const configEnd = provider.indexOf('),\n      body:', configStart);
 assert.ok(configStart >= 0 && configEnd > configStart, 'body must follow the closed DioConfig argument');
 assert.doesNotMatch(provider.slice(configStart, configEnd), /\bbody:/);
 
-assert.match(repositoryImpl, /apiProvider\.createUser\(\s*tenantId: tenantId,[\s\S]*name: name,[\s\S]*age: age,[\s\S]*active: active,/);
-assert.match(useCase, /tenantId: param\.tenantId/);
-assert.match(useCase, /name: param\.name/);
-assert.match(useCase, /age: param\.age/);
-assert.match(useCase, /active: param\.active/);
+assert.match(repositoryImpl, /apiProvider\.createUser\(\s*tenantId: param\.tenantId,[\s\S]*name: param\.name,[\s\S]*age: param\.age,[\s\S]*active: param\.active,/);
+assert.match(useCase, /call\(UserParams param\)/);
+assert.match(useCase, /createUser\(\s*param: param/);
 
-// The Params value remains only as the single input accepted by the generic UseCase base.
+// Params flows through UseCase -> Repository -> RepositoryImpl; only the API Provider receives direct named arguments.
 assert.match(useCase, /call\(UserParams param\)/);
 assert.match(params, /class UserParams/);
 

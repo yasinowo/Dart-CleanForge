@@ -8,6 +8,7 @@ import { extractDartClassMember, hashDartMember, isUnmodifiedGeneratedFile, merg
 import { connectOpenApi, getSavedOpenApiConnection, SavedOpenApiConnection } from './connection';
 import { collectOpenApiSchemaSearchTerms, getOpenApiOperationDefinition, OpenApiOperationSummary } from './openapi';
 import { mergeApiEndpointsSource } from './api_endpoints_merge';
+import { mergeApiRequestKeysSource } from './api_request_keys_merge';
 
 interface GeneratedManifest {
   version: 2;
@@ -105,7 +106,9 @@ export async function generateFeatureFromOpenApi(
       modelSuffix: config.get('modelSuffix', 'Model'),
       entitySuffix: config.get('entitySuffix', 'Entity'),
       useCaseBaseImport,
+      featuresRoot: config.get('featuresRoot', 'lib/features'),
       apiEndpointsPath: config.get('swaggerApiEndpointsPath', 'lib/app/api_network/api_endpoints.dart'),
+      apiRequestKeysPath: config.get('swaggerApiRequestKeysPath', 'lib/app/api_network/api_request_keys.dart'),
       apiEndpointPrefix: config.get('swaggerApiEndpointPrefix', '$_v1'),
       responseEnvelopeIgnoreFields: config.get<string[]>('swaggerResponseEnvelopeIgnoreFields', ['isSuccess', 'statusCode', 'code', 'message', 'totalRecord']),
     });
@@ -387,6 +390,18 @@ async function previewGenerationTargets(
       }
       continue;
     }
+    if (file.strategy === 'apiRequestKeys' && file.apiRequestKeysPatch) {
+      const merged = mergeApiRequestKeysSource(current, file.apiRequestKeysPatch);
+      if (merged.error) {
+        preview.conflicts.push(`${displayGeneratedPath(file)} — ${merged.error}`);
+        preview.preserved += 1;
+      } else if (merged.content !== current) {
+        preview.merged += 1;
+      } else {
+        preview.preserved += 1;
+      }
+      continue;
+    }
     if (file.strategy === 'classMembers' && file.className && file.members && file.imports) {
       const merged = mergeDartClassMembers(
         current,
@@ -535,6 +550,20 @@ async function applyGenerationPlan(
 
     if (file.strategy === 'apiEndpoints' && file.apiEndpointsPatch) {
       const merged = mergeApiEndpointsSource(current, file.apiEndpointsPatch);
+      if (merged.error) {
+        summary.preserved.push(displayGeneratedPath(file));
+        summary.conflicts.push(`${displayGeneratedPath(file)} — ${merged.error}`);
+        continue;
+      }
+      if (merged.content !== current) {
+        pendingWrites.push({ uri, relativePath: displayGeneratedPath(file), content: Buffer.from(merged.content, 'utf8'), original: currentBytes, category: 'merged', root });
+      } else {
+        summary.preserved.push(displayGeneratedPath(file));
+      }
+      continue;
+    }
+    if (file.strategy === 'apiRequestKeys' && file.apiRequestKeysPatch) {
+      const merged = mergeApiRequestKeysSource(current, file.apiRequestKeysPatch);
       if (merged.error) {
         summary.preserved.push(displayGeneratedPath(file));
         summary.conflicts.push(`${displayGeneratedPath(file)} — ${merged.error}`);

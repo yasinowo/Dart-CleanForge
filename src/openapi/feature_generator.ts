@@ -5,6 +5,7 @@ import { toCamelCase, toPascalCase, toSnakeCase } from '../generator/naming';
 import { OpenApiDocument, OpenApiOperationSummary } from './openapi';
 import { parseOpenApiResponseSchema, resolveLocalReference, resolveOpenApiSchema } from './openapi_schema_parser';
 import { ApiEndpointsPatch } from './api_endpoints_merge';
+import { ApiRequestKeysPatch, renderApiRequestKeysSource } from './api_request_keys_merge';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -13,7 +14,9 @@ export interface FeatureGeneratorOptions {
   modelSuffix?: string;
   entitySuffix?: string;
   useCaseBaseImport?: string;
+  featuresRoot?: string;
   apiEndpointsPath?: string;
+  apiRequestKeysPath?: string;
   apiEndpointPrefix?: string;
   responseEnvelopeIgnoreFields?: string[];
 }
@@ -21,7 +24,7 @@ export interface FeatureGeneratorOptions {
 export interface GeneratedFeatureFile {
   relativePath: string;
   content: string;
-  strategy: 'managed' | 'classMembers' | 'methodBody' | 'apiEndpoints';
+  strategy: 'managed' | 'classMembers' | 'methodBody' | 'apiEndpoints' | 'apiRequestKeys';
   base?: 'feature' | 'workspace';
   className?: string;
   methodName?: string;
@@ -29,6 +32,7 @@ export interface GeneratedFeatureFile {
   members?: string[];
   statements?: string[];
   apiEndpointsPatch?: ApiEndpointsPatch;
+  apiRequestKeysPatch?: ApiRequestKeysPatch;
 }
 
 export interface FeatureGenerationPlan {
@@ -96,7 +100,10 @@ export function generateOpenApiFeature(
   const modelSuffix = options.modelSuffix ?? 'Model';
   const entitySuffix = options.entitySuffix ?? 'Entity';
   const useCaseBaseImport = options.useCaseBaseImport ?? '../../../../core/resources/data_state.dart';
+  const featuresRoot = (options.featuresRoot ?? 'lib/features').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const providerWorkspacePath = `${featuresRoot}/${featureName}/data/datasources/${featureName}_api_provider.dart`;
   const apiEndpointsPath = options.apiEndpointsPath ?? 'lib/app/api_network/api_endpoints.dart';
+  const apiRequestKeysPath = options.apiRequestKeysPath ?? 'lib/app/api_network/api_request_keys.dart';
   const apiEndpointPrefix = options.apiEndpointPrefix ?? '\$_v1';
   const responseEnvelopeIgnoreFields = options.responseEnvelopeIgnoreFields ?? ['isSuccess', 'statusCode', 'code', 'message', 'totalRecord'];
   const warnings: string[] = [];
@@ -201,7 +208,8 @@ export function generateOpenApiFeature(
     .map((operation) => `import '${relativeImport(`data/datasources/${featureName}_api_provider.dart`, operation.requestBody!.bodyModelPath!)}';`)).sort();
   const providerImports = [
     "import '../../../../app/api_network/api_client.dart';",
-    "import '../../../../app/api_network/api_endpoints.dart';",
+    `import '${relativeImport(providerWorkspacePath, apiEndpointsPath)}';`,
+    `import '${relativeImport(providerWorkspacePath, apiRequestKeysPath)}';`,
     "import '../../../../app/api_network/cancelable_api_requester.dart';",
     "import '../../../../app/api_network/classes/cresponse.dart';",
     ...providerBodyImports,
@@ -214,16 +222,21 @@ export function generateOpenApiFeature(
   const requestBodyImports = unique(operations
     .filter((operation) => operation.requestBody?.bodyModelPath)
     .map((operation) => `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', operation.requestBody!.bodyModelPath!)}';`)).sort();
+  const repositoryParamsImports = operations.filter((operation) => operation.useParamsClass)
+    .map((operation) => `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `param/${toSnakeCase(operationParamsBaseName(operation))}_param.dart`)}';`);
   const repositoryImports = unique([
     "import '../../../../app/api_network/api_exception.dart';",
     "import '../../../../app/api_network/classes/cresponse.dart';",
     ...entityImports,
     `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `domain/repositories/${featureName}_repository.dart`)}';`,
     ...requestBodyImports,
+    ...repositoryParamsImports,
     `import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `data/datasources/${featureName}_api_provider.dart`)}';`,
     ...modelImports,
   ]);
   const repositoryInterfaceImports = unique([
+    ...operations.filter((operation) => operation.useParamsClass)
+      .map((operation) => `import '${relativeImport(`domain/repositories/${featureName}_repository.dart`, `param/${toSnakeCase(operationParamsBaseName(operation))}_param.dart`)}';`),
     ...operations.filter((operation) => operation.requestBody?.bodyModelPath)
       .map((operation) => `import '${relativeImport(`domain/repositories/${featureName}_repository.dart`, operation.requestBody!.bodyModelPath!)}';`),
     ...operations.filter((operation) => operation.response.kind === 'model')
@@ -248,8 +261,24 @@ export function generateOpenApiFeature(
     featureConstructor: `const ${featureClassName}();`,
     members: operations.map((operation) => renderApiEndpointMember(operation, apiEndpointPrefix)),
   };
+  const apiRequestKeysPatch: ApiRequestKeysPatch = {
+    relativePath: apiRequestKeysPath,
+    rootClassName: 'ApiRequestKeys',
+    featureClassName,
+    accessorName: toCamelCase(featureName),
+    accessorDeclaration: `static const ${featureClassName} ${toCamelCase(featureName)} = ${featureClassName}();`,
+    featureConstructor: `const ${featureClassName}();`,
+    members: operations.map((operation) => renderApiRequestKeyMember(operation, featureName)),
+  };
 
   const files: GeneratedFeatureFile[] = [
+    {
+      relativePath: apiRequestKeysPath,
+      content: renderApiRequestKeysSource(apiRequestKeysPatch),
+      strategy: 'apiRequestKeys',
+      base: 'workspace',
+      apiRequestKeysPatch,
+    },
     {
       relativePath: apiEndpointsPath,
       content: '',
@@ -315,6 +344,7 @@ function assertUniqueOperations(operations: OperationInput[], featureName: strin
   const names = new Map<string, OperationInput>();
   const paramsNames = new Map<string, OperationInput>();
   const requestKeys = new Map<string, OperationInput>();
+  const requestKeyMembers = new Map<string, OperationInput>();
   const endpointNames = new Map<string, OperationInput>();
   for (const operation of operations) {
     if (operation.name === 'cancelPendingRequests') {
@@ -334,6 +364,12 @@ function assertUniqueOperations(operations: OperationInput[], featureName: strin
       throw new Error(`The selected APIs generate the same CancelableApiRequester key "${operation.requestKey}". Use unique operationId values to avoid request cancellation collisions.`);
     }
     requestKeys.set(operation.requestKey, operation);
+    const requestKeyMemberName = buildRequestKeyMemberName(featureName, operation.name);
+    const requestKeyMemberOwner = requestKeyMembers.get(requestKeyMemberName);
+    if (requestKeyMemberOwner) {
+      throw new Error(`The selected APIs generate the same ApiRequestKeys member "${requestKeyMemberName}". Give the operations distinct operationId values.`);
+    }
+    requestKeyMembers.set(requestKeyMemberName, operation);
     const endpointOwner = endpointNames.get(operation.endpointMemberName);
     if (endpointOwner) {
       throw new Error(`The selected APIs generate the same ApiEndpoints member "${operation.endpointMemberName}" (${endpointOwner.httpMethod.toUpperCase()} ${endpointOwner.path} and ${operation.httpMethod.toUpperCase()} ${operation.path}). Give the operations distinct operationId values.`);
@@ -950,7 +986,7 @@ function renderProviderMethod(operation: OperationInput, featureName: string): s
       ? `\n      body: ${operationParameterExpression(operation, rawBody)},`
       : '';
   const requestOptions = operation.needToken === false ? '\n      needToken: false,' : '';
-  return `${signature} async {\n    return _requester.request(\n      key: '${escapeDart(operation.requestKey)}',\n      dioConfig: DioConfig(\n${configArgs.join('\n')}\n      ),${requestBodyArgument}${requestOptions}\n    );\n  }`;
+  return `${signature} async {\n    return _requester.request(\n      key: ApiRequestKeys.${toCamelCase(featureName)}.${buildRequestKeyMemberName(featureName, operation.name)},\n      dioConfig: DioConfig(\n${configArgs.join('\n')}\n      ),${requestBodyArgument}${requestOptions}\n    );\n  }`;
 }
 
 function renderBodyFieldEntry(operation: OperationInput, parameter: OperationParameter): string {
@@ -1065,18 +1101,22 @@ function headerParameterValueExpression(parameter: OperationParameter, expressio
 
 function renderRepositoryMethod(operation: OperationInput): string {
   const returnType = responseReturnType(operation.response);
-  const params = repositoryParameter(operation);
+  const params = operation.useParamsClass
+    ? `{\n    required ${operationParamsBaseName(operation)}Params param,\n  }`
+    : repositoryParameter(operation);
   return `  Future<${returnType}> ${operation.dartName}(${params});`;
 }
 
 function renderRepositoryImplMethod(operation: OperationInput, _featureName: string): string {
   const returnType = responseReturnType(operation.response);
-  const params = repositoryParameter(operation);
+  const params = operation.useParamsClass
+    ? `{\n    required ${operationParamsBaseName(operation)}Params param,\n  }`
+    : repositoryParameter(operation);
   const callArgs = operation.parameters
-    .map((parameter) => `      ${parameter.dartName}: ${parameter.dartName},`)
+    .map((parameter) => `      ${parameter.dartName}: ${operation.useParamsClass ? `param.${parameter.dartName}` : parameter.dartName},`)
     .join('\n');
   const apiCall = `apiProvider.${operation.dartName}(${callArgs ? `\n${callArgs}\n    ` : ''})`;
-  const responseCheck = '    if (!response.isSuccess) throw ApiException.fromResponse(response);';
+  const responseCheck = '    if (!response.isSuccess) throw ApiException.fromResponse(response: response);';
 
   if (operation.response.kind === 'void') {
     return `  @override\n  Future<void> ${operation.dartName}(${params}) async {\n    final CResponse response = await ${apiCall};\n\n${responseCheck}\n  }`;
@@ -1144,12 +1184,11 @@ function renderUseCase(
     : operation.parameters.length === 1
       ? operation.parameters[0].dartType
       : 'NoParams';
-  const callArgs = operation.parameters.length === 0
-    ? ''
-    : operation.parameters.map((parameter) => {
-      const value = operation.useParamsClass ? `param.${parameter.dartName}` : 'param';
-      return `      ${parameter.dartName}: ${value},`;
-    }).join('\n');
+  const callArgs = operation.useParamsClass
+    ? '      param: param,'
+    : operation.parameters.length === 0
+      ? ''
+      : operation.parameters.map((parameter) => `      ${parameter.dartName}: param,`).join('\n');
   const returnType = responseReturnType(operation.response);
   const repositoryImport = `../repositories/${toSnakeCase(featureClassName)}_repository.dart`;
   const entityImport = operation.response.kind === 'model'
@@ -1292,15 +1331,27 @@ function repositoryParameter(operation: OperationInput): string {
   return `{\n${parameters.join('\n')}\n  }`;
 }
 
-function buildRequestKey(featureName: string, operationName: string): string {
+function buildRequestKeySuffix(featureName: string, operationName: string): string {
   const featureClass = toPascalCase(featureName);
   const operationClass = toPascalCase(operationName);
   const verb = operationClass.match(/^(Get|Fetch|List|Create|Add|Post|Put|Patch|Delete|Update|Revoke|Cancel)/)?.[1] ?? '';
   let suffix = operationClass.slice(verb.length);
   if (suffix.startsWith(featureClass)) suffix = suffix.slice(featureClass.length);
   else if (!verb && operationClass.endsWith(featureClass)) suffix = operationClass.slice(0, -featureClass.length);
-  if (!suffix) suffix = verb || operationClass;
-  return `${featureName}-${toSnakeCase(suffix).replace(/_/g, '-')}`;
+  return suffix || verb || operationClass;
+}
+
+function buildRequestKey(featureName: string, operationName: string): string {
+  return `${featureName}-${toSnakeCase(buildRequestKeySuffix(featureName, operationName)).replace(/_/g, '-')}`;
+}
+
+function buildRequestKeyMemberName(featureName: string, operationName: string): string {
+  return toCamelCase(buildRequestKeySuffix(featureName, operationName));
+}
+
+function renderApiRequestKeyMember(operation: OperationInput, featureName: string): string {
+  const memberName = buildRequestKeyMemberName(featureName, operation.name);
+  return `String get ${memberName} => '${escapeDart(operation.requestKey)}';`;
 }
 
 function operationParamsBaseName(operation: OperationInput): string {
@@ -1417,7 +1468,7 @@ function dartLiteral(value: unknown, _type: string): string | undefined {
 
 function buildEndpointMemberName(operationName: string, featureName: string, pathParameters: OperationParameter[]): string {
   let value = toPascalCase(operationName);
-  value = value.replace(/^(Get|Fetch|List|Create|Add|Post|Put|Patch|Delete|Remove|Update|Revoke|Cancel|Check|Load)/, '');
+  value = value.replace(/^(Get|Fetch|List|Create|Add|Post|Put|Patch|Delete|Update|Revoke|Cancel)/, '');
   const feature = toPascalCase(featureName);
   if (value.startsWith(feature) && value.length > feature.length) value = value.slice(feature.length);
   for (const parameter of [...pathParameters].reverse()) {
@@ -1429,7 +1480,7 @@ function buildEndpointMemberName(operationName: string, featureName: string, pat
 
 function stripOperationVerb(value: string): string {
   const pascal = toPascalCase(value);
-  return pascal.replace(/^(Get|Fetch|List|Create|Add|Post|Put|Patch|Delete|Remove|Update|Revoke|Cancel|Check|Load)/, '') || pascal;
+  return pascal.replace(/^(Get|Fetch|List|Create|Add|Post|Put|Patch|Delete|Update|Revoke|Cancel)/, '') || pascal;
 }
 
 function relativeImport(from: string, to: string): string {

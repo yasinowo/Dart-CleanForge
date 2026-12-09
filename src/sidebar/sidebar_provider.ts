@@ -26,6 +26,7 @@ interface SidebarMessage {
   keys?: unknown;
   featuresRoot?: unknown;
   apiEndpointsPath?: unknown;
+  apiRequestKeysPath?: unknown;
   apiEndpointPrefix?: unknown;
   ignoreFields?: unknown;
   text?: unknown;
@@ -75,6 +76,7 @@ interface RunnerHistoryItem extends RunnerRequestSnapshot {
 interface SidebarGeneratorSettings {
   featuresRoot: string;
   apiEndpointsPath: string;
+  apiRequestKeysPath: string;
   apiEndpointPrefix: string;
   ignoreFields: string[];
 }
@@ -82,6 +84,7 @@ interface SidebarGeneratorSettings {
 const DEFAULT_GENERATOR_SETTINGS: SidebarGeneratorSettings = {
   featuresRoot: 'lib/features',
   apiEndpointsPath: 'lib/app/api_network/api_endpoints.dart',
+  apiRequestKeysPath: 'lib/app/api_network/api_request_keys.dart',
   apiEndpointPrefix: '$_v1',
   ignoreFields: ['isSuccess', 'statusCode', 'code', 'message', 'totalRecord'],
 };
@@ -568,6 +571,7 @@ export class CleanForgeSidebarProvider implements vscode.WebviewViewProvider {
     return {
       featuresRoot: configuration.get<string>('featuresRoot', DEFAULT_GENERATOR_SETTINGS.featuresRoot),
       apiEndpointsPath: configuration.get<string>('swaggerApiEndpointsPath', DEFAULT_GENERATOR_SETTINGS.apiEndpointsPath),
+      apiRequestKeysPath: configuration.get<string>('swaggerApiRequestKeysPath', DEFAULT_GENERATOR_SETTINGS.apiRequestKeysPath),
       apiEndpointPrefix: configuration.get<string>('swaggerApiEndpointPrefix', DEFAULT_GENERATOR_SETTINGS.apiEndpointPrefix),
       ignoreFields: configuration.get<string[]>(
         'swaggerResponseEnvelopeIgnoreFields',
@@ -579,6 +583,7 @@ export class CleanForgeSidebarProvider implements vscode.WebviewViewProvider {
   private parsePrimarySettings(message: SidebarMessage): SidebarGeneratorSettings | undefined {
     const featuresRoot = typeof message.featuresRoot === 'string' ? message.featuresRoot.trim() : '';
     const apiEndpointsPath = typeof message.apiEndpointsPath === 'string' ? message.apiEndpointsPath.trim() : '';
+    const apiRequestKeysPath = typeof message.apiRequestKeysPath === 'string' ? message.apiRequestKeysPath.trim() : '';
     const apiEndpointPrefix = typeof message.apiEndpointPrefix === 'string' ? message.apiEndpointPrefix.trim() : '';
     const ignoreFields = Array.isArray(message.ignoreFields)
       ? [...new Set(message.ignoreFields
@@ -595,8 +600,12 @@ export class CleanForgeSidebarProvider implements vscode.WebviewViewProvider {
       void vscode.window.showWarningMessage('ApiEndpoints path cannot be empty.');
       return undefined;
     }
+    if (!apiRequestKeysPath) {
+      void vscode.window.showWarningMessage('ApiRequestKeys path cannot be empty.');
+      return undefined;
+    }
 
-    return { featuresRoot, apiEndpointsPath, apiEndpointPrefix, ignoreFields };
+    return { featuresRoot, apiEndpointsPath, apiRequestKeysPath, apiEndpointPrefix, ignoreFields };
   }
 
   private async updatePrimarySettings(settings: SidebarGeneratorSettings): Promise<void> {
@@ -605,6 +614,7 @@ export class CleanForgeSidebarProvider implements vscode.WebviewViewProvider {
     await Promise.all([
       configuration.update('featuresRoot', settings.featuresRoot, target),
       configuration.update('swaggerApiEndpointsPath', settings.apiEndpointsPath, target),
+      configuration.update('swaggerApiRequestKeysPath', settings.apiRequestKeysPath, target),
       configuration.update('swaggerApiEndpointPrefix', settings.apiEndpointPrefix, target),
       configuration.update('swaggerResponseEnvelopeIgnoreFields', settings.ignoreFields, target),
     ]);
@@ -1544,6 +1554,11 @@ function generatorSettingsHtml(settings: SidebarGeneratorSettings): string {
         <span class="setting-help">Shared endpoint registry extended by Swagger generation; existing manual members are preserved.</span>
       </label>
       <label class="setting-row">
+        <span class="setting-label">ApiRequestKeys file</span>
+        <input class="setting-input mono" id="settingApiRequestKeysPath" value="${escapeAttribute(settings.apiRequestKeysPath)}">
+        <span class="setting-help">Shared request-key registry extended by Swagger generation; existing manual members are preserved.</span>
+      </label>
+      <label class="setting-row">
         <span class="setting-label">Endpoint prefix</span>
         <input class="setting-input mono" id="settingApiEndpointPrefix" value="${escapeAttribute(settings.apiEndpointPrefix)}">
         <span class="setting-help">Dart expression prepended to generated endpoint paths, for example $_v1.</span>
@@ -1581,6 +1596,7 @@ document.getElementById('savePrimarySettings').addEventListener('click', () => v
   type: 'savePrimarySettings',
   featuresRoot: document.getElementById('settingFeaturesRoot').value,
   apiEndpointsPath: document.getElementById('settingApiEndpointsPath').value,
+  apiRequestKeysPath: document.getElementById('settingApiRequestKeysPath').value,
   apiEndpointPrefix: document.getElementById('settingApiEndpointPrefix').value,
   ignoreFields: collectIgnoreFields(),
 }));

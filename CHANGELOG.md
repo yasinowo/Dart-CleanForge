@@ -10,6 +10,13 @@ All notable changes to Dart CleanForge are documented in this file.
 
 ## Unreleased
 
+- Fixed the obsolete Turn provider regression assertion after migration to `ApiRequestKeys`; verify all three provider references, registry path and original key values, and reject inline request-key literals. Also align the Swagger 2 login regression with Params forwarding through the repository layers.
+
+- Generate RepositoryImpl API exception handling with the named argument `ApiException.fromResponse(response: response)` and assert that the positional form is not emitted.
+- Carry generated Params objects through the UseCase, Repository contract, and Repository implementation using a named `param` argument; Repository implementations unpack fields only when calling the API Provider, which continues to receive direct named parameters.
+- Added a grouped `ApiRequestKeys` registry, generated and safely merged at `lib/app/api_network/api_request_keys.dart` (configurable with `dartCleanForge.swaggerApiRequestKeysPath`). API Providers now reference `ApiRequestKeys.<feature>.<operation>` getters instead of inline request-key strings; existing key values and manually maintained registry members are preserved.
+- Added regression coverage for path/query/body Params propagation across layers, generated request-key getter names and values, idempotent registry merging, and the new Sidebar path setting.
+
 - Updated the raw scalar request-body regression test for flattened API parameters: the generated Provider accepts `required String body` and forwards it as `_requester.request(body: body)` outside `DioConfig`.
 - Corrected generated Model directory casing to `data/models` and changed generated screen widget/constructor names to Dart PascalCase (for example, `AddVehicleScreen`) while retaining snake_case file names.
 - Generate feature-specific screen files and matching PascalCase screen classes for JSON and Swagger flows.
