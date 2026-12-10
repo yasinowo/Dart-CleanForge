@@ -206,6 +206,9 @@ export function generateOpenApiFeature(
   const providerBodyImports = unique(operations
     .filter((operation) => operation.requestBody?.bodyModelPath)
     .map((operation) => `import '${relativeImport(`data/datasources/${featureName}_api_provider.dart`, operation.requestBody!.bodyModelPath!)}';`)).sort();
+  const providerParamsImports = unique(operations
+    .filter((operation) => operation.parameters.some((parameter) => parameter.location === 'path' || parameter.location === 'query'))
+    .map((operation) => `import '${relativeImport(providerWorkspacePath, `${featuresRoot}/${featureName}/param/${toSnakeCase(operationParamsBaseName(operation))}_param.dart`)}';`)).sort();
   const providerImports = [
     "import '../../../../app/api_network/api_client.dart';",
     `import '${relativeImport(providerWorkspacePath, apiEndpointsPath)}';`,
@@ -213,6 +216,7 @@ export function generateOpenApiFeature(
     "import '../../../../app/api_network/cancelable_api_requester.dart';",
     "import '../../../../app/api_network/classes/cresponse.dart';",
     ...providerBodyImports,
+    ...providerParamsImports,
   ];
   const entityImports = unique(operations.flatMap((operation) => operation.response.kind === 'model'
     ? [`import '${relativeImport('data/repositories_impl/feature_repository_impl.dart', `domain/entities/${toSnakeCase(operation.response.modelBaseName ?? '')}_entity.dart`)}';`]
@@ -259,7 +263,11 @@ export function generateOpenApiFeature(
     accessorName: toCamelCase(featureName),
     accessorDeclaration: `static const ${featureClassName} ${toCamelCase(featureName)} = ${featureClassName}();`,
     featureConstructor: `const ${featureClassName}();`,
+    imports: unique(operations
+      .filter((operation) => operation.parameters.some((parameter) => parameter.location === 'path' || parameter.location === 'query'))
+      .map((operation) => `import '${relativeImport(apiEndpointsPath, `${featuresRoot}/${featureName}/param/${toSnakeCase(operationParamsBaseName(operation))}_param.dart`)}';`)).sort(),
     members: operations.map((operation) => renderApiEndpointMember(operation, apiEndpointPrefix)),
+    legacyMembers: operations.map((operation) => renderLegacyApiEndpointMember(operation, apiEndpointPrefix)),
   };
   const apiRequestKeysPatch: ApiRequestKeysPatch = {
     relativePath: apiRequestKeysPath,
@@ -519,7 +527,12 @@ function buildOperation(
     parameters: allInputs,
     ...(normalizedRequestBody ? { requestBody: normalizedRequestBody } : {}),
     response,
-    useParamsClass: requestBodyParameters.length > 0 || allInputs.length > 1 || allInputs.some((parameter) => !parameter.required),
+    // Every endpoint with path/query inputs gets a Params class so ApiEndpoints
+    // can accept one typed params object and build the URL centrally.
+    useParamsClass: allInputs.some((parameter) => parameter.location === 'path' || parameter.location === 'query')
+      || requestBodyParameters.length > 0
+      || allInputs.length > 1
+      || allInputs.some((parameter) => !parameter.required),
     endpointMemberName: buildEndpointMemberName(name, featureName, pathParameters),
   };
 }
@@ -963,10 +976,11 @@ function renderProviderMethod(operation: OperationInput, featureName: string): s
     : `  Future<CResponse> ${operation.dartName}({\n${params.map((parameter) => `    ${parameter.required ? 'required ' : ''}${parameter.dartType} ${parameter.dartName}${parameter.defaultValue !== undefined ? ` = ${parameter.defaultValue}` : ''},`).join('\n')}\n  })`;
 
   const endpointParameters = params.filter((parameter) => parameter.location === 'path' || parameter.location === 'query');
-  const endpointArgs = endpointParameters.map((parameter) => `          ${parameter.dartName}: ${operationParameterExpression(operation, parameter)},`).join('\n');
   const endpointAccess = `ApiEndpoints.${toCamelCase(featureName)}.${operation.endpointMemberName}`;
+  const endpointParamsClassName = `${operationParamsBaseName(operation)}Params`;
+  const endpointParamsArgs = params.map((parameter) => `            ${parameter.dartName}: ${operationParameterExpression(operation, parameter)},`).join('\n');
   const urlPath = endpointParameters.length > 0
-    ? `${endpointAccess}(\n${endpointArgs}\n        )`
+    ? `${endpointAccess}(\n          params: ${endpointParamsClassName}(\n${endpointParamsArgs}\n          ),\n        )`
     : endpointAccess;
 
   const bodyFields = params.filter((parameter) => parameter.location === 'bodyField');
@@ -1008,8 +1022,8 @@ function renderApiEndpointMember(operation: OperationInput, prefix: string): str
   for (const parameter of pathParams) {
     const placeholder = `{${parameter.name}}`;
     const interpolation = parameter.dartType.replace(/\?$/, '').startsWith('List<')
-      ? `\${${parameter.dartName}.map((item) => item.toString()).join(',')}`
-      : `$${parameter.dartName}`;
+      ? `\${params.${parameter.dartName}.map((item) => item.toString()).join(',')}`
+      : `\${params.${parameter.dartName}}`;
     dartPath = dartPath.replaceAll(escapeEndpointPath(placeholder), interpolation);
   }
 
@@ -1017,16 +1031,40 @@ function renderApiEndpointMember(operation: OperationInput, prefix: string): str
     return `String get ${operation.endpointMemberName} => '${dartPath}';`;
   }
 
+  const paramsClassName = `${operationParamsBaseName(operation)}Params`;
+  const signature = `String ${operation.endpointMemberName}({required ${paramsClassName} params})`;
+
+  if (queryParams.length === 0) {
+    return `${signature} => '${dartPath}';`;
+  }
+
+  const filters = queryParams
+    .map((parameter) => `      '${escapeDart(parameter.dartName)}': params.${parameter.dartName},`)
+    .join('\n');
+  return `${signature} {\n  final QueryResult result = buildQueryResult(\n    baseUrl: '${dartPath}',\n    filters: <String, dynamic>{\n${filters}\n    },\n  );\n\n  return result.fullUrl;\n}`;
+}
+
+function renderLegacyApiEndpointMember(operation: OperationInput, prefix: string): string {
+  const params = operation.parameters.filter((parameter) => parameter.location === 'path' || parameter.location === 'query');
+  const pathParams = params.filter((parameter) => parameter.location === 'path');
+  const queryParams = params.filter((parameter) => parameter.location === 'query');
+  const rawPath = `${normalizeEndpointPrefix(prefix)}${operation.path.startsWith('/') ? operation.path : `/${operation.path}`}`;
+  let dartPath = escapeEndpointPath(rawPath);
+  for (const parameter of pathParams) {
+    const placeholder = `{${parameter.name}}`;
+    const interpolation = parameter.dartType.replace(/\?$/, '').startsWith('List<')
+      ? `\${${parameter.dartName}.map((item) => item.toString()).join(',')}`
+      : `$${parameter.dartName}`;
+    dartPath = dartPath.replaceAll(escapeEndpointPath(placeholder), interpolation);
+  }
+  if (params.length === 0) return `String get ${operation.endpointMemberName} => '${dartPath}';`;
+
   const signature = params.map((parameter) => {
     const required = parameter.required && parameter.defaultValue === undefined ? 'required ' : '';
     const defaultValue = parameter.defaultValue !== undefined ? ` = ${parameter.defaultValue}` : '';
     return `  ${required}${parameter.dartType} ${parameter.dartName}${defaultValue},`;
   }).join('\n');
-
-  if (queryParams.length === 0) {
-    return `String ${operation.endpointMemberName}({\n${signature}\n}) => '${dartPath}';`;
-  }
-
+  if (queryParams.length === 0) return `String ${operation.endpointMemberName}({\n${signature}\n}) => '${dartPath}';`;
   const queryMap = queryParams.map((parameter) => endpointQueryParameterEntry(parameter)).join('\n');
   return `String ${operation.endpointMemberName}({\n${signature}\n}) => Uri(\n  path: '${dartPath}',\n  queryParameters: {\n${queryMap}\n  },\n).toString();`;
 }
@@ -1411,7 +1449,9 @@ function responseReturnType(response: OperationResponse): string {
 }
 
 function isSchemaNullable(schema: JsonRecord): boolean {
-  return schema.nullable === true || (Array.isArray(schema.type) && schema.type.includes('null'));
+  return schema.nullable === true
+    || schema['x-nullable'] === true
+    || (Array.isArray(schema.type) && schema.type.includes('null'));
 }
 
 function nullableType(type: string, _schema: unknown): string {

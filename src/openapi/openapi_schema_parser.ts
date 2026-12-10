@@ -35,7 +35,7 @@ export function parseOpenApiResponseSchema(
       fields: [{
         jsonKey: 'data',
         name: 'data',
-        type: { kind: 'list', itemType, itemNullable: isNullable(itemSchema) },
+        type: { kind: 'list', itemType, itemNullable: schemaIsNullable(document, itemSchema) },
         nullable: false,
         constructorRequired: true,
       }],
@@ -88,17 +88,16 @@ class OpenApiSchemaBuilder {
 
     const merged = mergeComposedSchema(resolved, this.document);
     const properties = isRecord(merged.properties) ? merged.properties : {};
-    const required = new Set(
-      Array.isArray(merged.required)
-        ? merged.required.filter((value): value is string => typeof value === 'string')
-        : [],
-    );
-
     const usedFieldNames = new Set<string>();
     result.fields = Object.entries(properties).map(([jsonKey, rawProperty]) => {
       const property = isRecord(rawProperty) ? rawProperty : {};
       const type = this.buildType(property, `${schemaPath}.${jsonKey}`, `${className}${toPascalCase(jsonKey)}`);
-      const nullable = !required.has(jsonKey) || isNullable(property);
+      // Property presence (`required`) and value nullability (`nullable` / `x-nullable`)
+      // are separate OpenAPI concepts. In addition, this backend sometimes returns an
+      // entire nested object as null even when its schema omits nullable:true. Treat an
+      // object property as nullable when every declared child property is nullable.
+      const nullable = schemaIsNullable(this.document, property)
+        || (type.kind === 'object' && objectHasOnlyNullableProperties(this.document, property));
       const baseFieldName = toCamelCase(jsonKey);
       let fieldName = baseFieldName;
       let suffix = 2;
@@ -136,7 +135,7 @@ class OpenApiSchemaBuilder {
       return {
         kind: 'list',
         itemType: this.buildType(item, `${schemaPath}[]`, `${suggestedName}Item`),
-        itemNullable: isNullable(item),
+        itemNullable: schemaIsNullable(this.document, item),
       };
     }
 
@@ -152,7 +151,7 @@ class OpenApiSchemaBuilder {
             valueType: additionalSchema
               ? this.buildType(additionalSchema, `${schemaPath}.*`, `${suggestedName}Value`)
               : primitive('dynamic'),
-            valueNullable: additionalSchema ? isNullable(additionalSchema) : true,
+            valueNullable: additionalSchema ? schemaIsNullable(this.document, additionalSchema) : true,
           };
         }
         return primitive('dynamic');
@@ -229,9 +228,10 @@ function mergeComposedSchemaRecursive(
 
   const merged: JsonRecord = { ...schema };
   const properties: JsonRecord = isRecord(schema.properties) ? { ...schema.properties } : {};
+  let hasRequiredMetadata = Array.isArray(schema.required);
   const required = new Set<string>(
-    Array.isArray(schema.required)
-      ? schema.required.filter((value): value is string => typeof value === 'string')
+    hasRequiredMetadata
+      ? (schema.required as unknown[]).filter((value): value is string => typeof value === 'string')
       : [],
   );
 
@@ -249,6 +249,7 @@ function mergeComposedSchemaRecursive(
       const partProperties = isRecord(partSchema.properties) ? partSchema.properties : {};
       Object.assign(properties, partProperties);
       if (Array.isArray(partSchema.required)) {
+        hasRequiredMetadata = true;
         for (const name of partSchema.required) if (typeof name === 'string') required.add(name);
       }
       for (const [key, value] of Object.entries(partSchema)) {
@@ -260,7 +261,11 @@ function mergeComposedSchemaRecursive(
   }
 
   merged.properties = properties;
-  merged.required = [...required];
+  // Preserve the distinction between an omitted `required` declaration and an
+  // explicitly empty one. This matters when nullable metadata is the only
+  // nullability contract supplied by Swagger generators.
+  if (hasRequiredMetadata) merged.required = [...required];
+  else delete merged.required;
   return merged;
 }
 
@@ -275,8 +280,47 @@ function schemaType(schema: JsonRecord): string | undefined {
 }
 
 function isNullable(schema: JsonRecord): boolean {
+  // OpenAPI 3 uses `nullable`; Swagger 2 commonly uses the vendor extension
+  // `x-nullable`. OpenAPI 3.1 expresses nullability as a JSON Schema type union.
   return schema.nullable === true
+    || schema['x-nullable'] === true
     || (Array.isArray(schema.type) && schema.type.includes('null'));
+}
+
+
+/**
+ * Backend-compatibility rule: a nested object whose every declared property is
+ * nullable is also treated as nullable. This handles APIs that serialize the
+ * whole object as null even though the OpenAPI property itself omits nullable.
+ * Empty objects are deliberately excluded to avoid vacuous truth.
+ */
+function objectHasOnlyNullableProperties(
+  document: OpenApiDocument,
+  schema: unknown,
+  visitedRefs = new Set<string>(),
+): boolean {
+  const reference = isRecord(schema) && typeof schema.$ref === 'string' ? schema.$ref : undefined;
+  if (reference && visitedRefs.has(reference)) return false;
+  const nextVisitedRefs = new Set(visitedRefs);
+  if (reference) nextVisitedRefs.add(reference);
+
+  const resolved = resolveSchema(document, schema);
+  if (!isRecord(resolved) || schemaType(resolved) !== 'object') return false;
+  const merged = mergeComposedSchema(resolved, document);
+  const properties = isRecord(merged.properties) ? Object.entries(merged.properties) : [];
+  if (properties.length === 0) return false;
+
+  return properties.every(([, childSchema]) => {
+    const child = resolveSchema(document, childSchema);
+    if (!isRecord(child)) return false;
+    if (isNullable(child)) return true;
+    return objectHasOnlyNullableProperties(document, child, nextVisitedRefs);
+  });
+}
+
+function schemaIsNullable(document: OpenApiDocument, schema: unknown): boolean {
+  const resolved = resolveSchema(document, schema);
+  return isRecord(resolved) && isNullable(resolved);
 }
 
 function hasComposition(schema: JsonRecord): boolean {

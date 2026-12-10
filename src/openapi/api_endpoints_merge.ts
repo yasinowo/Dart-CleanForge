@@ -1,3 +1,5 @@
+import { extractDartClassMember } from './safe_merge';
+
 export interface ApiEndpointsPatch {
   relativePath: string;
   rootClassName: string;
@@ -5,7 +7,10 @@ export interface ApiEndpointsPatch {
   accessorName: string;
   accessorDeclaration: string;
   featureConstructor: string;
+  imports?: string[];
   members: string[];
+  /** Previous generated form, used only to safely migrate unmodified legacy members. */
+  legacyMembers?: string[];
 }
 
 export interface ApiEndpointsMergeResult {
@@ -13,12 +18,27 @@ export interface ApiEndpointsMergeResult {
   addedAccessor: boolean;
   addedFeatureClass: boolean;
   addedMembers: string[];
+  updatedMembers: string[];
   preservedMembers: string[];
   error?: string;
 }
 
 export function mergeApiEndpointsSource(source: string, patch: ApiEndpointsPatch): ApiEndpointsMergeResult {
   let content = source;
+  const initialRoot = findClassBody(content, patch.rootClassName);
+  if (!initialRoot) {
+    return {
+      content: source,
+      addedAccessor: false,
+      addedFeatureClass: false,
+      addedMembers: [],
+      updatedMembers: [],
+      preservedMembers: [],
+      error: `Could not find class ${patch.rootClassName}.`,
+    };
+  }
+
+  content = mergeDartImports(content, patch.imports ?? []);
   const root = findClassBody(content, patch.rootClassName);
   if (!root) {
     return {
@@ -26,8 +46,9 @@ export function mergeApiEndpointsSource(source: string, patch: ApiEndpointsPatch
       addedAccessor: false,
       addedFeatureClass: false,
       addedMembers: [],
+      updatedMembers: [],
       preservedMembers: [],
-      error: `Could not find class ${patch.rootClassName}.`,
+      error: `Could not find class ${patch.rootClassName} after merging imports.`,
     };
   }
 
@@ -54,12 +75,14 @@ export function mergeApiEndpointsSource(source: string, patch: ApiEndpointsPatch
       addedAccessor,
       addedFeatureClass,
       addedMembers: [],
+      updatedMembers: [],
       preservedMembers: [],
       error: `Could not create class ${patch.featureClassName}.`,
     };
   }
 
   const addedMembers: string[] = [];
+  const updatedMembers: string[] = [];
   const preservedMembers: string[] = [];
   if (!addedFeatureClass) {
     let body = content.slice(feature.open + 1, feature.close);
@@ -67,6 +90,19 @@ export function mergeApiEndpointsSource(source: string, patch: ApiEndpointsPatch
       const name = endpointMemberName(member);
       if (!name) continue;
       if (hasMember(body, name)) {
+        const legacyMember = patch.legacyMembers?.find((candidate) => endpointMemberName(candidate) === name);
+        const currentMember = legacyMember
+          ? extractDartClassMember(content, patch.featureClassName, name)
+          : undefined;
+        if (legacyMember && currentMember
+          && normalizeDartMember(currentMember) === normalizeDartMember(legacyMember)) {
+          const currentIndex = body.indexOf(currentMember);
+          if (currentIndex >= 0) {
+            body = `${body.slice(0, currentIndex)}${indentMember(member)}\n${body.slice(currentIndex + currentMember.length)}`;
+            updatedMembers.push(name);
+            continue;
+          }
+        }
         preservedMembers.push(name);
         continue;
       }
@@ -78,7 +114,82 @@ export function mergeApiEndpointsSource(source: string, patch: ApiEndpointsPatch
     addedMembers.push(...patch.members.map(endpointMemberName).filter((value): value is string => Boolean(value)));
   }
 
-  return { content, addedAccessor, addedFeatureClass, addedMembers, preservedMembers };
+  return { content, addedAccessor, addedFeatureClass, addedMembers, updatedMembers, preservedMembers };
+}
+
+function normalizeDartMember(value: string): string {
+  let result = '';
+  let quote = '';
+  let triple = false;
+  let escaped = false;
+  let lineComment = false;
+  let blockComment = false;
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value[index] ?? '';
+    const next = value[index + 1] ?? '';
+    const third = value[index + 2] ?? '';
+    if (lineComment) {
+      if (char === '\n') lineComment = false;
+      continue;
+    }
+    if (blockComment) {
+      if (char === '*' && next === '/') { blockComment = false; index += 1; }
+      continue;
+    }
+    if (quote) {
+      result += char;
+      if (escaped) { escaped = false; continue; }
+      if (char === '\\') { escaped = true; continue; }
+      if (triple && char === quote && next === quote && third === quote) {
+        result += next + third;
+        index += 2;
+        quote = '';
+        triple = false;
+      } else if (!triple && char === quote) quote = '';
+      continue;
+    }
+    if (char === '/' && next === '/') { lineComment = true; index += 1; continue; }
+    if (char === '/' && next === '*') { blockComment = true; index += 1; continue; }
+    if (char === "'" || char === '"') {
+      quote = char;
+      triple = next === char && third === char;
+      result += char;
+      if (triple) { result += next + third; index += 2; }
+      continue;
+    }
+    if (!/\s/.test(char)) result += char;
+  }
+  return result;
+}
+
+function mergeDartImports(source: string, requestedImports: string[]): string {
+  const imports = [...new Set(requestedImports.map((value) => value.trim()).filter(Boolean))];
+  if (imports.length === 0) return source;
+
+  const existing = new Set<string>();
+  const importPattern = /^import\s+(['"])([^'"]+)\1[^;]*;/gm;
+  for (const match of source.matchAll(importPattern)) {
+    if (match[2]) existing.add(match[2]);
+  }
+  const missing = imports.filter((value) => {
+    const match = value.match(/^import\s+(['"])([^'"]+)\1/);
+    return Boolean(match && !existing.has(match[2]!));
+  });
+  if (missing.length === 0) return source;
+
+  const importLines = [...source.matchAll(/^import\s+[^;]+;[ \t]*$/gm)];
+  if (importLines.length > 0) {
+    const last = importLines[importLines.length - 1]!;
+    const insertion = last.index! + last[0].length;
+    return `${source.slice(0, insertion)}\n${missing.join('\n')}${source.slice(insertion)}`;
+  }
+
+  const library = /^library\s+[^;]+;[ \t]*$/m.exec(source);
+  if (library && library.index !== undefined) {
+    const insertion = library.index + library[0].length;
+    return `${source.slice(0, insertion)}\n\n${missing.join('\n')}${source.slice(insertion)}`;
+  }
+  return `${missing.join('\n')}\n\n${source}`;
 }
 
 function hasAccessor(body: string, accessorName: string): boolean {
