@@ -35,13 +35,13 @@ assert.match(useCase, /call\(LoungeLoungeIdShiftsByVehicleVehicleIdParams param\
 assert.match(useCase, /getLoungeLoungeIdShiftsByVehicleVehicleId\(\s*param: param/);
 assert.match(repository, /required LoungeLoungeIdShiftsByVehicleVehicleIdParams param/);
 assert.match(repositoryImpl, /required LoungeLoungeIdShiftsByVehicleVehicleIdParams param/);
-assert.match(repositoryImpl, /loungeId: param\.loungeId/);
-assert.match(repositoryImpl, /vehicleId: param\.vehicleId/);
-assert.match(provider, /required int loungeId/);
-assert.match(provider, /required int vehicleId/);
+assert.match(repositoryImpl, /param: param/);
+assert.match(provider, /required LoungeLoungeIdShiftsByVehicleVehicleIdParams param/);
 assert.match(provider, /key: ApiRequestKeys\.terminalShift\.loungeLoungeIdShiftsByVehicleVehicleId/);
 assert.match(params, /final int loungeId;/);
 assert.match(params, /final int vehicleId;/);
+assert.match(provider, /params: param/);
+assert.match(provider, /import ['"][^'"]*lounge_lounge_id_shifts_by_vehicle_vehicle_id_param\.dart['"];?/);
 assert.equal(registryFile.relativePath, 'lib/app/api_network/api_request_keys.dart');
 assert.match(registryFile.apiRequestKeysPatch.members.join('\n'), /String get loungeLoungeIdShiftsByVehicleVehicleId => 'terminal_shift-lounge-lounge-id-shifts-by-vehicle-vehicle-id';/);
 
@@ -58,4 +58,4 @@ assert.match(merged.content, /checkUpdate => 'splash-common-app-check-update-1-\
 const mergedAgain = mergeApiRequestKeysSource(merged.content, registryFile.apiRequestKeysPatch);
 assert.equal(mergedAgain.content, merged.content);
 
-console.log('REQUEST_KEYS_SMOKE_OK params-flow=true grouped-registry=true merge-idempotent=true');
+console.log('REQUEST_KEYS_SMOKE_OK params-flow-through-provider=true grouped-registry=true merge-idempotent=true');

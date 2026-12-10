@@ -207,7 +207,7 @@ export function generateOpenApiFeature(
     .filter((operation) => operation.requestBody?.bodyModelPath)
     .map((operation) => `import '${relativeImport(`data/datasources/${featureName}_api_provider.dart`, operation.requestBody!.bodyModelPath!)}';`)).sort();
   const providerParamsImports = unique(operations
-    .filter((operation) => operation.parameters.some((parameter) => parameter.location === 'path' || parameter.location === 'query'))
+    .filter((operation) => operation.useParamsClass)
     .map((operation) => `import '${relativeImport(providerWorkspacePath, `${featuresRoot}/${featureName}/param/${toSnakeCase(operationParamsBaseName(operation))}_param.dart`)}';`)).sort();
   const providerImports = [
     "import '../../../../app/api_network/api_client.dart';",
@@ -264,7 +264,8 @@ export function generateOpenApiFeature(
     accessorDeclaration: `static const ${featureClassName} ${toCamelCase(featureName)} = ${featureClassName}();`,
     featureConstructor: `const ${featureClassName}();`,
     imports: unique(operations
-      .filter((operation) => operation.parameters.some((parameter) => parameter.location === 'path' || parameter.location === 'query'))
+      .filter((operation) => operation.useParamsClass
+        && operation.parameters.some((parameter) => parameter.location === 'path' || parameter.location === 'query'))
       .map((operation) => `import '${relativeImport(apiEndpointsPath, `${featuresRoot}/${featureName}/param/${toSnakeCase(operationParamsBaseName(operation))}_param.dart`)}';`)).sort(),
     members: operations.map((operation) => renderApiEndpointMember(operation, apiEndpointPrefix)),
     legacyMembers: operations.map((operation) => renderLegacyApiEndpointMember(operation, apiEndpointPrefix)),
@@ -527,12 +528,9 @@ function buildOperation(
     parameters: allInputs,
     ...(normalizedRequestBody ? { requestBody: normalizedRequestBody } : {}),
     response,
-    // Every endpoint with path/query inputs gets a Params class so ApiEndpoints
-    // can accept one typed params object and build the URL centrally.
-    useParamsClass: allInputs.some((parameter) => parameter.location === 'path' || parameter.location === 'query')
-      || requestBodyParameters.length > 0
-      || allInputs.length > 1
-      || allInputs.some((parameter) => !parameter.required),
+    // Keep a single input as its native Dart type. Create a Params class only
+    // when an operation has two or more independent inputs.
+    useParamsClass: allInputs.length > 1,
     endpointMemberName: buildEndpointMemberName(name, featureName, pathParameters),
   };
 }
@@ -971,16 +969,20 @@ function openApiDartType(schema: unknown, document?: OpenApiDocument): string {
 
 function renderProviderMethod(operation: OperationInput, featureName: string): string {
   const params = operation.parameters;
+  const paramsClassName = `${operationParamsBaseName(operation)}Params`;
   const signature = params.length === 0
     ? `  Future<CResponse> ${operation.dartName}()`
-    : `  Future<CResponse> ${operation.dartName}({\n${params.map((parameter) => `    ${parameter.required ? 'required ' : ''}${parameter.dartType} ${parameter.dartName}${parameter.defaultValue !== undefined ? ` = ${parameter.defaultValue}` : ''},`).join('\n')}\n  })`;
+    : operation.useParamsClass
+      ? `  Future<CResponse> ${operation.dartName}({\n    required ${paramsClassName} param,\n  })`
+      : `  Future<CResponse> ${operation.dartName}({\n${params.map((parameter) => `    ${parameter.required ? 'required ' : ''}${parameter.dartType} ${parameter.dartName}${parameter.defaultValue !== undefined ? ` = ${parameter.defaultValue}` : ''},`).join('\n')}\n  })`;
 
   const endpointParameters = params.filter((parameter) => parameter.location === 'path' || parameter.location === 'query');
   const endpointAccess = `ApiEndpoints.${toCamelCase(featureName)}.${operation.endpointMemberName}`;
-  const endpointParamsClassName = `${operationParamsBaseName(operation)}Params`;
-  const endpointParamsArgs = params.map((parameter) => `            ${parameter.dartName}: ${operationParameterExpression(operation, parameter)},`).join('\n');
+  const endpointArguments = operation.useParamsClass
+    ? 'params: param'
+    : endpointParameters.map((parameter) => `${parameter.dartName}: ${parameter.dartName}`).join(', ');
   const urlPath = endpointParameters.length > 0
-    ? `${endpointAccess}(\n          params: ${endpointParamsClassName}(\n${endpointParamsArgs}\n          ),\n        )`
+    ? `${endpointAccess}(\n          ${endpointArguments},\n        )`
     : endpointAccess;
 
   const bodyFields = params.filter((parameter) => parameter.location === 'bodyField');
@@ -995,7 +997,7 @@ function renderProviderMethod(operation: OperationInput, featureName: string): s
     }).join(' ')} },`] : []),
   ];
   const requestBodyArgument = bodyFields.length > 0
-    ? `\n      body: {\n${bodyFields.map((parameter) => renderBodyFieldEntry(operation, parameter)).join('\n')}\n      },`
+    ? `\n      body: <String, Object?>{\n${bodyFields.map((parameter) => renderBodyFieldEntry(operation, parameter)).join('\n')}\n      },`
     : rawBody
       ? `\n      body: ${operationParameterExpression(operation, rawBody)},`
       : '';
@@ -1009,8 +1011,8 @@ function renderBodyFieldEntry(operation: OperationInput, parameter: OperationPar
   return `        ${guard}'${escapeDart(parameter.name)}': ${value},`;
 }
 
-function operationParameterExpression(_operation: OperationInput, parameter: OperationParameter): string {
-  return parameter.dartName;
+function operationParameterExpression(operation: OperationInput, parameter: OperationParameter): string {
+  return operation.useParamsClass ? `param.${parameter.dartName}` : parameter.dartName;
 }
 
 function renderApiEndpointMember(operation: OperationInput, prefix: string): string {
@@ -1019,11 +1021,15 @@ function renderApiEndpointMember(operation: OperationInput, prefix: string): str
   const queryParams = params.filter((parameter) => parameter.location === 'query');
   const rawPath = `${normalizeEndpointPrefix(prefix)}${operation.path.startsWith('/') ? operation.path : `/${operation.path}`}`;
   let dartPath = escapeEndpointPath(rawPath);
+  const parameterExpression = (parameter: OperationParameter): string =>
+    operation.useParamsClass ? `params.${parameter.dartName}` : parameter.dartName;
+
   for (const parameter of pathParams) {
     const placeholder = `{${parameter.name}}`;
+    const value = parameterExpression(parameter);
     const interpolation = parameter.dartType.replace(/\?$/, '').startsWith('List<')
-      ? `\${params.${parameter.dartName}.map((item) => item.toString()).join(',')}`
-      : `\${params.${parameter.dartName}}`;
+      ? `\${${value}.map((item) => item.toString()).join(',')}`
+      : `\${${value}}`;
     dartPath = dartPath.replaceAll(escapeEndpointPath(placeholder), interpolation);
   }
 
@@ -1031,15 +1037,25 @@ function renderApiEndpointMember(operation: OperationInput, prefix: string): str
     return `String get ${operation.endpointMemberName} => '${dartPath}';`;
   }
 
-  const paramsClassName = `${operationParamsBaseName(operation)}Params`;
-  const signature = `String ${operation.endpointMemberName}({required ${paramsClassName} params})`;
+  let signature: string;
+  if (operation.useParamsClass) {
+    const paramsClassName = `${operationParamsBaseName(operation)}Params`;
+    signature = `String ${operation.endpointMemberName}({required ${paramsClassName} params})`;
+  } else {
+    // useParamsClass is false only when there is at most one operation input.
+    // A single path/query input is exposed directly instead of wrapping it.
+    const parameter = params[0]!;
+    const required = parameter.required && parameter.defaultValue === undefined ? 'required ' : '';
+    const defaultValue = parameter.defaultValue !== undefined ? ` = ${parameter.defaultValue}` : '';
+    signature = `String ${operation.endpointMemberName}({${required}${parameter.dartType} ${parameter.dartName}${defaultValue}})`;
+  }
 
   if (queryParams.length === 0) {
     return `${signature} => '${dartPath}';`;
   }
 
   const filters = queryParams
-    .map((parameter) => `      '${escapeDart(parameter.dartName)}': params.${parameter.dartName},`)
+    .map((parameter) => `      '${escapeDart(parameter.dartName)}': ${parameterExpression(parameter)},`)
     .join('\n');
   return `${signature} {\n  final QueryResult result = buildQueryResult(\n    baseUrl: '${dartPath}',\n    filters: <String, dynamic>{\n${filters}\n    },\n  );\n\n  return result.fullUrl;\n}`;
 }
@@ -1150,9 +1166,11 @@ function renderRepositoryImplMethod(operation: OperationInput, _featureName: str
   const params = operation.useParamsClass
     ? `{\n    required ${operationParamsBaseName(operation)}Params param,\n  }`
     : repositoryParameter(operation);
-  const callArgs = operation.parameters
-    .map((parameter) => `      ${parameter.dartName}: ${operation.useParamsClass ? `param.${parameter.dartName}` : parameter.dartName},`)
-    .join('\n');
+  const callArgs = operation.useParamsClass
+    ? '      param: param,'
+    : operation.parameters
+      .map((parameter) => `      ${parameter.dartName}: ${parameter.dartName},`)
+      .join('\n');
   const apiCall = `apiProvider.${operation.dartName}(${callArgs ? `\n${callArgs}\n    ` : ''})`;
   const responseCheck = '    if (!response.isSuccess) throw ApiException.fromResponse(response: response);';
 

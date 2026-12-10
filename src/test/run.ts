@@ -560,7 +560,12 @@ assert.match(turnRequestKeysSource, /String get list => 'turn-list';/);
 assert.match(turnRequestKeysSource, /String get detail => 'turn-detail';/);
 assert.match(turnRequestKeysSource, /String get revoke => 'turn-revoke';/);
 assert.match(turnProvider, /import ['"][^'"]*turn_list_param\.dart['"];?/);
-assert.match(turnProvider, /ApiEndpoints\.turn\.list\(\s*params: TurnListParams\(/);
+assert.match(turnProvider, /required TurnListParams param/);
+assert.match(turnProvider, /ApiEndpoints\.turn\.list\(\s*params: param/);
+const turnDetailProvider = turnProvider;
+assert.match(turnDetailProvider, /Future<CResponse> getTurnDetail\(\{\s*required int id,/);
+assert.match(turnDetailProvider, /ApiEndpoints\.turn\.detail\(\s*id: id/);
+assert.doesNotMatch(turnPlan.files.map((file) => file.relativePath).join('\n'), /turn_detail_param\.dart/);
 const turnEndpointPatch = turnPlan.files.find((file) => file.strategy === 'apiEndpoints')?.apiEndpointsPatch;
 assert.ok(turnEndpointPatch);
 assert.match(turnEndpointPatch?.members.join('\n') ?? '', /String list\(\{required TurnListParams params\}\)/);
@@ -569,7 +574,10 @@ assert.match(turnEndpointPatch?.members.join('\n') ?? '', /baseUrl: '\$_v1\/turn
 assert.match(turnEndpointPatch?.members.join('\n') ?? '', /'index': params\.index/);
 assert.match(turnEndpointPatch?.members.join('\n') ?? '', /'exprStatus': params\.exprStatus/);
 assert.match(turnEndpointPatch?.members.join('\n') ?? '', /'calculateTotalRecord': params\.calculateTotalRecord/);
+assert.match(turnEndpointPatch?.members.join('\n') ?? '', /String detail\(\{required int id\}\)/);
+assert.match(turnEndpointPatch?.members.join('\n') ?? '', /\$\{id\}/);
 assert.ok(turnEndpointPatch?.imports?.some((value) => value.includes('turn_list_param.dart')));
+assert.ok(!turnEndpointPatch?.imports?.some((value) => value.includes('turn_detail_param.dart')));
 assert.ok(turnPlan.files.some((file) => file.strategy === 'apiEndpoints' && file.relativePath === 'lib/app/api_network/api_endpoints.dart'));
 assert.match(turnPlan.files.find((file) => file.relativePath === 'data/datasources/turn_api_provider.dart')?.content ?? '', /Method\.post/);
 assert.match(turnPlan.files.find((file) => file.relativePath === 'data/repositories_impl/turn_repository_impl.dart')?.content ?? '', /innerDataList/);
@@ -675,18 +683,18 @@ const swagger2FeaturePlan = generateOpenApiFeature(swagger2FeatureDocument, getO
 assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'param/login_param.dart')?.content ?? '', /class LoginParams/);
 assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'param/login_param.dart')?.content ?? '', /final String username;/);
 assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '', /Method\.post/);
-assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '', /required String username/);
-assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '', /'username': username/);
-assert.doesNotMatch(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '', /LoginParams param/);
+assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '', /required LoginParams param/);
+assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '', /'username': param\.username/);
+assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '', /body: <String, Object\?>/);
 const loginRepositoryImpl = swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/repositories_impl/auth_repository_impl.dart')?.content ?? '';
 assert.match(loginRepositoryImpl, /required LoginParams param/);
-assert.match(loginRepositoryImpl, /username: param\.username/);
-assert.match(loginRepositoryImpl, /password: param\.password/);
+assert.match(loginRepositoryImpl, /param: param/);
+assert.doesNotMatch(loginRepositoryImpl, /username: param\.username/);
 const loginRepository = swagger2FeaturePlan.files.find((file) => file.relativePath === 'domain/repositories/auth_repository.dart')?.content ?? '';
 assert.match(loginRepository, /required LoginParams param/);
 const loginUseCase = swagger2FeaturePlan.files.find((file) => file.relativePath === 'domain/usecases/login_usecase.dart')?.content ?? '';
 assert.match(loginUseCase, /login\(\s*param: param/);
-assert.doesNotMatch(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/repositories_impl/auth_repository_impl.dart')?.content ?? '', /param: param/);
+assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '', /if \(param\.password != null\) 'password': param\.password/);
 assert.match(swagger2FeaturePlan.files.find((file) => file.relativePath === 'domain/repositories/auth_repository.dart')?.content ?? '', /Future<LoginResponseEntity> login/);
 
 // allOf component inheritance is flattened into the generated Model/Entity fields.
@@ -1144,19 +1152,19 @@ assert.doesNotMatch(requestBodyPlan.files.map((file) => file.relativePath).join(
 assert.match(createUserParams, /final String name;/);
 assert.match(createUserParams, /final int\? age;/);
 assert.match(createUserParams, /final Map<String, String>\? attributes;/);
-assert.match(createUserProvider, /required String tenantId/);
-assert.match(createUserProvider, /required String name/);
-assert.match(createUserProvider, /int\? age/);
-assert.match(createUserProvider, /Map<String, String>\? attributes/);
-assert.match(createUserProvider, /'name': name/);
-assert.match(createUserProvider, /if \(age != null\) 'age': age/);
-assert.doesNotMatch(createUserProvider, /UserParams param/);
+assert.match(createUserProvider, /required UserParams param/);
+assert.match(createUserProvider, /params: param/);
+assert.match(createUserProvider, /body: <String, Object\?>/);
+assert.match(createUserProvider, /'name': param\.name/);
+assert.match(createUserProvider, /if \(param\.age != null\) 'age': param\.age/);
+assert.match(createUserProvider, /if \(param\.attributes != null\) 'attributes': param\.attributes/);
+assert.match(createUserProvider, /import ['"][^'"]*user_param\.dart['"];?/);
 assert.match(createUserProvider, /needToken: false/);
 assert.match(createUserRepositoryImpl, /required UserParams param/);
-assert.match(createUserRepositoryImpl, /tenantId: param\.tenantId/);
-assert.match(createUserRepositoryImpl, /name: param\.name/);
-assert.match(createUserRepositoryImpl, /age: param\.age/);
-assert.match(createUserRepositoryImpl, /attributes: param\.attributes/);
+assert.match(createUserRepositoryImpl, /param: param/);
+assert.doesNotMatch(createUserRepositoryImpl, /tenantId: param\.tenantId/);
+assert.doesNotMatch(createUserRepositoryImpl, /name: param\.name/);
+assert.doesNotMatch(createUserRepositoryImpl, /age: param\.age/);
 assert.match(createUserRepository, /Future<UserEntity> createUser\(\{\s*required UserParams param,/);
 assert.match(createUserRepository, /import .*user_param\.dart/);
 const createUserUseCase = requestBodyPlan.files.find((file) => file.relativePath === 'domain/usecases/create_user_usecase.dart')?.content ?? '';
@@ -1170,6 +1178,65 @@ assert.match(userResponseModel, /Map<String, UserProfilesValue> profiles/);
 assert.match(userResponseModel, /MapEntry\(key, UserProfilesValue\.fromJson/);
 assert.match(userResponseEntity, /Map<String, UserProfilesValueEntity> profiles/);
 assert.match(userResponseModel, /value\.toEntity\(\)/);
+
+// Body fields must travel through the same Params object across use case, repository, and API provider.
+const ticketCreateDocument = parseOpenApiDocument(JSON.stringify({
+  openapi: '3.0.3',
+  info: { title: 'Ticket create', version: '1.0.0' },
+  paths: {
+    '/Ticket/create': {
+      post: {
+        operationId: 'postTicketCreate',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['title', 'type', 'priority'],
+                properties: {
+                  title: { type: 'string' },
+                  type: { type: 'integer', format: 'int32' },
+                  priority: { type: 'integer', format: 'int32' },
+                  message: { type: 'object', nullable: true, additionalProperties: true },
+                  terminalId: { type: 'integer', format: 'int32', nullable: true },
+                },
+              },
+            },
+          },
+        },
+        responses: { '200': { description: 'Created' } },
+      },
+    },
+  },
+}));
+const ticketCreatePlan = generateOpenApiFeature(
+  ticketCreateDocument,
+  getOpenApiSummary(ticketCreateDocument).operations,
+  { featureName: 'create_ticket' },
+);
+const ticketCreateParams = ticketCreatePlan.files.find((file) => file.relativePath === 'param/ticket_create_param.dart')?.content ?? '';
+const ticketCreateProvider = ticketCreatePlan.files.find((file) => file.relativePath === 'data/datasources/create_ticket_api_provider.dart')?.content ?? '';
+const ticketCreateRepositoryImpl = ticketCreatePlan.files.find((file) => file.relativePath === 'data/repositories_impl/create_ticket_repository_impl.dart')?.content ?? '';
+assert.match(ticketCreateParams, /class TicketCreateParams/);
+assert.match(ticketCreateParams, /final String title;/);
+assert.match(ticketCreateParams, /final int type;/);
+assert.match(ticketCreateParams, /final int priority;/);
+assert.match(ticketCreateParams, /final Map<String, dynamic>\? message;/);
+assert.match(ticketCreateParams, /final int\? terminalId;/);
+assert.match(ticketCreateProvider, /Future<CResponse> postTicketCreate\(\{\s*required TicketCreateParams param,/);
+assert.match(ticketCreateProvider, /key: ApiRequestKeys\.createTicket\.ticketCreate/);
+assert.match(ticketCreateProvider, /urlPath: ApiEndpoints\.createTicket\.ticketCreate/);
+assert.match(ticketCreateProvider, /body: <String, Object\?>\{/);
+assert.match(ticketCreateProvider, /'title': param\.title/);
+assert.match(ticketCreateProvider, /'type': param\.type/);
+assert.match(ticketCreateProvider, /'priority': param\.priority/);
+assert.match(ticketCreateProvider, /if \(param\.message != null\) 'message': param\.message/);
+assert.match(ticketCreateProvider, /if \(param\.terminalId != null\) 'terminalId': param\.terminalId/);
+assert.match(ticketCreateProvider, /import ['"][^'"]*ticket_create_param\.dart['"];?/);
+assert.match(ticketCreateRepositoryImpl, /postTicketCreate\(\s*param: param/);
+assert.doesNotMatch(ticketCreateProvider, /required String title/);
+assert.doesNotMatch(ticketCreateProvider, /'title': title/);
 
 const mapAndNoContentDocument = parseOpenApiDocument(JSON.stringify({
   openapi: '3.0.3',
@@ -1237,12 +1304,11 @@ const queryArrayDocument = parseOpenApiDocument(JSON.stringify({
 }));
 const queryArrayPlan = generateOpenApiFeature(queryArrayDocument, getOpenApiSummary(queryArrayDocument).operations, { featureName: 'items' });
 const queryArrayProvider = queryArrayPlan.files.find((file) => file.relativePath === 'data/datasources/items_api_provider.dart')?.content ?? '';
-assert.match(queryArrayProvider, /required String pathId/);
-assert.match(queryArrayProvider, /required int queryId/);
-assert.match(queryArrayProvider, /required List<String> tags/);
-assert.doesNotMatch(queryArrayProvider, /GetItemsParams param/);
+assert.match(queryArrayProvider, /required GetItemsParams param/);
+assert.match(queryArrayProvider, /params: param/);
 assert.match(queryArrayProvider, /import ['"][^'"]*get_items_param\.dart['"];?/);
-assert.match(queryArrayProvider, /ApiEndpoints\.items\.items\(\s*params: GetItemsParams\(/);
+assert.doesNotMatch(queryArrayProvider, /required String pathId/);
+assert.match(queryArrayProvider, /ApiEndpoints\.items\.items\(\s*params: param/);
 const queryArrayParams = queryArrayPlan.files.find((file) => file.relativePath === 'param/get_items_param.dart')?.content ?? '';
 assert.match(queryArrayParams, /final String pathId;/);
 assert.match(queryArrayParams, /final int queryId;/);
@@ -1252,9 +1318,9 @@ const queryArrayRepositoryImpl = queryArrayPlan.files.find((file) => file.relati
 const queryArrayUseCase = queryArrayPlan.files.find((file) => file.relativePath === 'domain/usecases/get_items_usecase.dart')?.content ?? '';
 assert.match(queryArrayRepository, /required GetItemsParams param/);
 assert.match(queryArrayRepositoryImpl, /required GetItemsParams param/);
-assert.match(queryArrayRepositoryImpl, /pathId: param\.pathId/);
-assert.match(queryArrayRepositoryImpl, /queryId: param\.queryId/);
-assert.match(queryArrayRepositoryImpl, /tags: param\.tags/);
+assert.match(queryArrayRepositoryImpl, /param: param/);
+assert.doesNotMatch(queryArrayRepositoryImpl, /pathId: param\.pathId/);
+assert.doesNotMatch(queryArrayRepositoryImpl, /queryId: param\.queryId/);
 assert.match(queryArrayUseCase, /param: param/);
 const queryArrayEndpoints = queryArrayPlan.files.find((file) => file.strategy === 'apiEndpoints')?.apiEndpointsPatch?.members.join('\n') ?? '';
 assert.match(queryArrayEndpoints, /String items\(\{required GetItemsParams params\}\)/);
@@ -1312,14 +1378,12 @@ assert.match(loungeUseCase, /call\(LoungeLoungeIdShiftsByVehicleVehicleIdParams 
 assert.match(loungeUseCase, /terminalShiftRepository\.getLoungeLoungeIdShiftsByVehicleVehicleId\(\s*param: param/);
 assert.match(loungeRepository, /getLoungeLoungeIdShiftsByVehicleVehicleId\(\{\s*required LoungeLoungeIdShiftsByVehicleVehicleIdParams param/);
 assert.match(loungeRepositoryImpl, /getLoungeLoungeIdShiftsByVehicleVehicleId\(\{\s*required LoungeLoungeIdShiftsByVehicleVehicleIdParams param/);
-assert.match(loungeRepositoryImpl, /loungeId: param\.loungeId/);
-assert.match(loungeRepositoryImpl, /vehicleId: param\.vehicleId/);
+assert.match(loungeRepositoryImpl, /param: param/);
 assert.match(loungeProvider, /key: ApiRequestKeys\.terminalShift\.loungeLoungeIdShiftsByVehicleVehicleId/);
 assert.match(loungeRequestKeys, /String get loungeLoungeIdShiftsByVehicleVehicleId => 'terminal_shift-lounge-lounge-id-shifts-by-vehicle-vehicle-id';/);
-assert.match(loungeProvider, /required int loungeId/);
-assert.match(loungeProvider, /required int vehicleId/);
+assert.match(loungeProvider, /required LoungeLoungeIdShiftsByVehicleVehicleIdParams param/);
 assert.match(loungeProvider, /import ['"][^'"]*lounge_lounge_id_shifts_by_vehicle_vehicle_id_param\.dart['"];?/);
-assert.match(loungeProvider, /ApiEndpoints\.terminalShift\.loungeLoungeIdShiftsByVehicle\(\s*params: LoungeLoungeIdShiftsByVehicleVehicleIdParams\(/);
+assert.match(loungeProvider, /ApiEndpoints\.terminalShift\.loungeLoungeIdShiftsByVehicle\(\s*params: param/);
 const loungeEndpointMembers = loungePathPlan.files.find((file) => file.strategy === 'apiEndpoints')?.apiEndpointsPatch?.members.join('\n') ?? '';
 assert.match(loungeEndpointMembers, /String loungeLoungeIdShiftsByVehicle\(\{required LoungeLoungeIdShiftsByVehicleVehicleIdParams params\}\)/);
 assert.match(loungeEndpointMembers, /\$\{params\.loungeId\}/);
@@ -1340,8 +1404,14 @@ const deepObjectQueryDocument = parseOpenApiDocument(JSON.stringify({
 }));
 const deepObjectQueryPlan = generateOpenApiFeature(deepObjectQueryDocument, getOpenApiSummary(deepObjectQueryDocument).operations, { featureName: 'search' });
 const deepObjectEndpoints = deepObjectQueryPlan.files.find((file) => file.strategy === 'apiEndpoints')?.apiEndpointsPatch?.members.join('\n') ?? '';
+const deepObjectProvider = deepObjectQueryPlan.files.find((file) => file.relativePath === 'data/datasources/search_api_provider.dart')?.content ?? '';
+assert.match(deepObjectProvider, /Future<CResponse> searchItems\(\{\s*Map<String, dynamic>\? filter,/);
+assert.match(deepObjectProvider, /ApiEndpoints\.search\.items\(\s*filter: filter/);
+assert.doesNotMatch(deepObjectProvider, /SearchItemsParams|params: param/);
 assert.match(deepObjectEndpoints, /buildQueryResult\(/);
-assert.match(deepObjectEndpoints, /'filter': params\.filter/);
+assert.match(deepObjectEndpoints, /String items\(\{Map<String, dynamic>\? filter\}\)/);
+assert.match(deepObjectEndpoints, /'filter': filter/);
+assert.doesNotMatch(deepObjectEndpoints, /params\.filter/);
 assert.doesNotMatch(deepObjectEndpoints, /queryParameters:/);
 
 const authDefaultDocument = parseOpenApiDocument(JSON.stringify({
@@ -1421,14 +1491,14 @@ const accessEndpointFile = accessPlan.files.find((file) => file.strategy === 'ap
 const accessRequestKeysFile = accessPlan.files.find((file) => file.strategy === 'apiRequestKeys');
 assert.match(accessProvider, /urlPath: ApiEndpoints\.access\.enabledAuthorize/);
 assert.match(accessProvider, /key: ApiRequestKeys\.access\.editRoleRoleId/);
-assert.match(accessProvider, /required int roleId/);
-assert.match(accessProvider, /required int entityType/);
-assert.match(accessProvider, /String\? title/);
-assert.match(accessProvider, /body: \{[\s\S]*'entityType': entityType/);
-assert.match(accessProvider, /if \(title != null\) 'title': title/);
-assert.doesNotMatch(accessProvider, /AccessEditRoleRoleIdParams param/);
+assert.match(accessProvider, /required AccessEditRoleRoleIdParams param/);
+assert.match(accessProvider, /params: param/);
+assert.match(accessProvider, /'entityType': param\.entityType/);
+assert.match(accessProvider, /body: <String, Object\?>\{[\s\S]*'entityType': param\.entityType/);
+assert.match(accessProvider, /if \(param\.title != null\) 'title': param\.title/);
+assert.match(accessProvider, /import ['"][^'"]*access_edit_role_role_id_param\.dart['"];?/);
 assert.doesNotMatch(accessProvider, /DioConfig\([\s\S]*?data:/);
-assert.match(accessProvider, /dioConfig: DioConfig\([\s\S]*?\),\s*body: \{/);
+assert.match(accessProvider, /dioConfig: DioConfig\([\s\S]*?\),\s*body: <String, Object\?>\{/);
 assert.match(accessParams, /final int roleId;/);
 assert.match(accessParams, /final int entityType;/);
 assert.match(accessParams, /final String\? title;/);
@@ -1441,7 +1511,7 @@ assert.match(accessEndpointFile?.apiEndpointsPatch?.members.join('\n') ?? '', /S
 assert.match(accessEndpointFile?.apiEndpointsPatch?.members.join('\n') ?? '', /'\$_v1\/Access\/EditRole\/\$\{params\.roleId\}'/);
 assert.match(accessEndpointFile?.apiEndpointsPatch?.members.join('\n') ?? '', /required AccessEditRoleRoleIdParams params/);
 assert.ok(accessEndpointFile?.apiEndpointsPatch?.imports?.some((value) => value.includes('access_edit_role_role_id_param.dart')));
-assert.match(accessProvider, /ApiEndpoints\.access\.editRole\(\s*params: AccessEditRoleRoleIdParams\(/);
+assert.match(accessProvider, /ApiEndpoints\.access\.editRole\(\s*params: param/);
 assert.ok(!accessPlan.warnings.some((warning) => warning.includes('security requirement')));
 assert.ok(!accessPlan.warnings.some((warning) => warning.includes('enum constraint')));
 
@@ -1463,14 +1533,39 @@ const rawBodyDocument = parseOpenApiDocument(JSON.stringify({
 }));
 const rawBodyPlan = generateOpenApiFeature(rawBodyDocument, getOpenApiSummary(rawBodyDocument).operations, { featureName: 'auth' });
 const rawBodyProvider = rawBodyPlan.files.find((file) => file.relativePath === 'data/datasources/auth_api_provider.dart')?.content ?? '';
-assert.match(rawBodyProvider, /required String body/);
+assert.match(rawBodyProvider, /Future<CResponse> postToken\(\{\s*required String body,/);
 assert.match(rawBodyProvider, /body: body/);
+assert.doesNotMatch(rawBodyProvider, /TokenParams|param\.body/);
+assert.doesNotMatch(rawBodyPlan.files.map((file) => file.relativePath).join('\n'), /token_param\.dart/);
 assert.doesNotMatch(rawBodyProvider, /DioConfig\([\s\S]*?data:/);
 const rawBodyConfigStart = rawBodyProvider.indexOf('dioConfig: DioConfig(');
 const rawBodyConfigEnd = rawBodyProvider.indexOf('),\n      body:', rawBodyConfigStart);
 assert.ok(rawBodyConfigStart >= 0 && rawBodyConfigEnd > rawBodyConfigStart, 'raw body must follow the closed DioConfig argument');
 assert.doesNotMatch(rawBodyProvider.slice(rawBodyConfigStart, rawBodyConfigEnd), /\bbody:/);
 assert.match(rawBodyProvider, /dioConfig: DioConfig\([\s\S]*?\),\s*body: body/);
+
+const singleBodyFieldDocument = parseOpenApiDocument(JSON.stringify({
+  openapi: '3.0.3',
+  info: { title: 'Single body field', version: '1.0.0' },
+  paths: {
+    '/notes': {
+      post: {
+        operationId: 'createNote',
+        requestBody: {
+          required: true,
+          content: { 'application/json': { schema: { type: 'object', required: ['content'], properties: { content: { type: 'string' } } } } },
+        },
+        responses: { '200': { description: 'OK' } },
+      },
+    },
+  },
+}));
+const singleBodyFieldPlan = generateOpenApiFeature(singleBodyFieldDocument, getOpenApiSummary(singleBodyFieldDocument).operations, { featureName: 'notes' });
+const singleBodyFieldProvider = singleBodyFieldPlan.files.find((file) => file.relativePath === 'data/datasources/notes_api_provider.dart')?.content ?? '';
+assert.match(singleBodyFieldProvider, /Future<CResponse> createNote\(\{\s*required String content,/);
+assert.match(singleBodyFieldProvider, /'content': content/);
+assert.doesNotMatch(singleBodyFieldProvider, /NoteParams|param\.content/);
+assert.doesNotMatch(singleBodyFieldPlan.files.map((file) => file.relativePath).join('\n'), /note_param\.dart/);
 
 const existingApiEndpoints = `final class ApiEndpoints {
   const ApiEndpoints._();
