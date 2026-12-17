@@ -294,7 +294,7 @@ async function runGenerator(): Promise<void> {
 
     const useCaseUri = vscode.Uri.joinPath(
       output.useCaseDirectory,
-      `${featureName}_${toSnakeCase(rootClassName)}_usecase.dart`,
+      `${featureName}_${toSnakeCase(rootClassName)}_use_case.dart`,
     );
     const replaceableTargets = settings.generateFeatureStructure
       ? [modelUri, entityUri, useCaseUri]
@@ -378,7 +378,7 @@ function readSettings(): ExtensionSettings {
     dataSourcePath: config.get('dataSourcePath', 'data/datasources'),
     repositoryImplPath: config.get('repositoryImplPath', 'data/repositories_impl'),
     repositoryPath: config.get('repositoryPath', 'domain/repositories'),
-    useCasePath: config.get('useCasePath', 'domain/usecases'),
+    useCasePath: config.get('useCasePath', 'domain/use_cases'),
     viewPath: config.get('viewPath', 'presentation/screen'),
     controllerPath: config.get('controllerPath', 'presentation/controller'),
     useCaseBaseImport: config.get('useCaseBaseImport', '../../../../core/usecase/usecase.dart'),
@@ -544,7 +544,7 @@ async function buildFeatureTemplateTargets(
   );
   const useCaseUri = vscode.Uri.joinPath(
     output.useCaseDirectory,
-    `${featureName}_${modelFileName}_usecase.dart`,
+    `${featureName}_${modelFileName}_use_case.dart`,
   );
   const entityUri = vscode.Uri.joinPath(
     output.entityDirectory,

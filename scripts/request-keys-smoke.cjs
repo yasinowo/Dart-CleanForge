@@ -27,27 +27,28 @@ const file = (path) => plan.files.find((item) => item.relativePath === path)?.co
 const provider = file('data/datasources/terminal_shift_api_provider.dart');
 const repository = file('domain/repositories/terminal_shift_repository.dart');
 const repositoryImpl = file('data/repositories_impl/terminal_shift_repository_impl.dart');
-const useCase = file('domain/usecases/get_lounge_lounge_id_shifts_by_vehicle_vehicle_id_usecase.dart');
-const params = file('param/lounge_lounge_id_shifts_by_vehicle_vehicle_id_param.dart');
+const useCase = file('domain/use_cases/get_shifts_by_vehicle_use_case.dart');
+const params = file('param/shifts_by_vehicle_param.dart');
 const registryFile = plan.files.find((item) => item.strategy === 'apiRequestKeys');
 
-assert.match(useCase, /call\(LoungeLoungeIdShiftsByVehicleVehicleIdParams param\)/);
+assert.match(useCase, /class GetShiftsByVehicleUseCase/);
+assert.match(useCase, /call\(ShiftsByVehicleParams param\)/);
 assert.match(useCase, /getLoungeLoungeIdShiftsByVehicleVehicleId\(\s*param: param/);
-assert.match(repository, /required LoungeLoungeIdShiftsByVehicleVehicleIdParams param/);
-assert.match(repositoryImpl, /required LoungeLoungeIdShiftsByVehicleVehicleIdParams param/);
+assert.match(repository, /required ShiftsByVehicleParams param/);
+assert.match(repositoryImpl, /required ShiftsByVehicleParams param/);
 assert.match(repositoryImpl, /param: param/);
-assert.match(provider, /required LoungeLoungeIdShiftsByVehicleVehicleIdParams param/);
-assert.match(provider, /key: ApiRequestKeys\.terminalShift\.loungeLoungeIdShiftsByVehicleVehicleId/);
+assert.match(provider, /required ShiftsByVehicleParams param/);
+assert.match(provider, /key: ApiRequestKeys\.terminalShift\.shiftsByVehicle/);
 assert.match(params, /final int loungeId;/);
 assert.match(params, /final int vehicleId;/);
 assert.match(provider, /params: param/);
-assert.match(provider, /import ['"][^'"]*lounge_lounge_id_shifts_by_vehicle_vehicle_id_param\.dart['"];?/);
+assert.match(provider, /import ['"][^'"]*shifts_by_vehicle_param\.dart['"];?/);
 assert.equal(registryFile.relativePath, 'lib/app/api_network/api_request_keys.dart');
-assert.match(registryFile.apiRequestKeysPatch.members.join('\n'), /String get loungeLoungeIdShiftsByVehicleVehicleId => 'terminal_shift-lounge-lounge-id-shifts-by-vehicle-vehicle-id';/);
+assert.match(registryFile.apiRequestKeysPatch.members.join('\n'), /String get shiftsByVehicle => 'terminal_shift-lounge-lounge-id-shifts-by-vehicle-vehicle-id';/);
 
 const createdRegistry = renderApiRequestKeysSource(registryFile.apiRequestKeysPatch);
 assert.match(createdRegistry, /static const TerminalShift terminalShift = TerminalShift\(\);/);
-assert.match(createdRegistry, /String get loungeLoungeIdShiftsByVehicleVehicleId/);
+assert.match(createdRegistry, /String get shiftsByVehicle/);
 
 const existingRegistry = `final class ApiRequestKeys {\n  const ApiRequestKeys._();\n  static const Splash splash = Splash();\n}\n\nfinal class Splash {\n  const Splash();\n  String get checkUpdate => 'splash-common-app-check-update-1-(version)';\n}\n`;
 const merged = mergeApiRequestKeysSource(existingRegistry, registryFile.apiRequestKeysPatch);

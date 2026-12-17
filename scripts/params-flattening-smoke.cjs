@@ -43,7 +43,7 @@ const file = (path) => plan.files.find((item) => item.relativePath === path)?.co
 const provider = file('data/datasources/users_api_provider.dart');
 const repository = file('domain/repositories/users_repository.dart');
 const repositoryImpl = file('data/repositories_impl/users_repository_impl.dart');
-const useCase = file('domain/usecases/create_user_usecase.dart');
+const useCase = file('domain/use_cases/post_user_use_case.dart');
 const params = file('param/user_param.dart');
 
 assert.match(provider, /required UserParams param/);
@@ -63,10 +63,12 @@ assert.ok(configStart >= 0 && configEnd > configStart, 'body must follow the clo
 assert.doesNotMatch(provider.slice(configStart, configEnd), /\bbody:/);
 
 assert.match(repositoryImpl, /apiProvider\.createUser\(\s*param: param/);
+assert.match(useCase, /class PostUserUseCase/);
 assert.match(useCase, /call\(UserParams param\)/);
 assert.match(useCase, /createUser\(\s*param: param/);
 
 // Params flows unchanged through UseCase -> Repository -> RepositoryImpl -> API Provider.
+assert.match(useCase, /class PostUserUseCase/);
 assert.match(useCase, /call\(UserParams param\)/);
 assert.match(params, /class UserParams/);
 

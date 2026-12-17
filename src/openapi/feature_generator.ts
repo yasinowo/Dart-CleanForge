@@ -1,7 +1,7 @@
 import { renderEntityFile } from '../templates/entity_template';
 import { renderModelFile, renderRequestParamFile } from '../templates/model_template';
 import { GeneratorOptions, ParsedSchema, PrimitiveDartType } from '../generator/types';
-import { toCamelCase, toPascalCase, toSnakeCase } from '../generator/naming';
+import { singularize, splitWords, toCamelCase, toPascalCase, toSnakeCase } from '../generator/naming';
 import { OpenApiDocument, OpenApiOperationSummary } from './openapi';
 import { parseOpenApiResponseSchema, resolveLocalReference, resolveOpenApiSchema } from './openapi_schema_parser';
 import { ApiEndpointsPatch } from './api_endpoints_merge';
@@ -44,6 +44,8 @@ export interface FeatureGenerationPlan {
 
 interface OperationInput {
   name: string;
+  semanticName: string;
+  className: string;
   dartName: string;
   path: string;
   httpMethod: string;
@@ -118,6 +120,7 @@ export function generateOpenApiFeature(
     modelNameRegistry,
     responseEnvelopeIgnoreFields,
   ));
+  disambiguateSemanticNames(operations, featureName);
   assertUniqueOperations(operations, featureName);
 
   const providerMembers = operations.map((operation) => renderProviderMethod(operation, featureName));
@@ -195,7 +198,7 @@ export function generateOpenApiFeature(
 
     const useCase = renderUseCase(operation, featureClassName, useCaseBaseImport);
     useCaseFiles.push({
-      relativePath: `domain/usecases/${toSnakeCase(operation.name)}_usecase.dart`,
+      relativePath: `domain/use_cases/${operationUseCaseFileName(operation)}`,
       content: useCase.content,
       strategy: 'managed',
     });
@@ -330,7 +333,7 @@ export function generateOpenApiFeature(
     },
     ...[...modelFiles.values(), ...entityFiles.values(), ...paramFiles, ...useCaseFiles],
     {
-      relativePath: `domain/usecases/cancel_${featureName}_requests_usecase.dart`,
+      relativePath: `domain/use_cases/cancel_${featureName}_requests_use_case.dart`,
       content: renderCancelUseCase(featureClassName),
       strategy: 'managed',
     },
@@ -360,7 +363,7 @@ function assertUniqueOperations(operations: OperationInput[], featureName: strin
       throw new Error('The operationId "cancelPendingRequests" is reserved by the API Provider and Repository cancellation method. Rename this operationId in Swagger.');
     }
     const reservedCancelUseCase = `Cancel${toPascalCase(featureName)}RequestsUseCase`;
-    if (`${toPascalCase(operation.name)}UseCase` === reservedCancelUseCase) {
+    if (operationUseCaseClassName(operation) === reservedCancelUseCase) {
       throw new Error(`The operation "${operation.name}" collides with the generated ${reservedCancelUseCase}. Rename its operationId in Swagger.`);
     }
     const existing = names.get(operation.name);
@@ -373,7 +376,7 @@ function assertUniqueOperations(operations: OperationInput[], featureName: strin
       throw new Error(`The selected APIs generate the same CancelableApiRequester key "${operation.requestKey}". Use unique operationId values to avoid request cancellation collisions.`);
     }
     requestKeys.set(operation.requestKey, operation);
-    const requestKeyMemberName = buildRequestKeyMemberName(featureName, operation.name);
+    const requestKeyMemberName = buildRequestKeyMemberName(featureName, operation.semanticName);
     const requestKeyMemberOwner = requestKeyMembers.get(requestKeyMemberName);
     if (requestKeyMemberOwner) {
       throw new Error(`The selected APIs generate the same ApiRequestKeys member "${requestKeyMemberName}". Give the operations distinct operationId values.`);
@@ -393,6 +396,231 @@ function assertUniqueOperations(operations: OperationInput[], featureName: strin
       paramsNames.set(paramsName, operation);
     }
   }
+}
+
+/**
+ * Prefer the meaningful resource/action suffix from the route over verbose
+ * operationIds that repeat controller names and path parameter identifiers.
+ * Example: /driver/driver-terminal/{terminalId}/subscription-history
+ * becomes subscriptionHistory rather than driverDriverTerminalIdSubscriptionHistory.
+ */
+function deriveSemanticOperationName(path: string, operationId: string | undefined, featureName: string): string {
+  const segments = path.split('/').filter(Boolean);
+  const firstParameterIndex = segments.findIndex((segment) => /^\{[^}]+\}$/.test(segment));
+  let candidates: string[];
+
+  if (firstParameterIndex >= 0) {
+    candidates = segments
+      .slice(firstParameterIndex + 1)
+      .filter((segment) => !/^\{[^}]+\}$/.test(segment));
+  } else {
+    candidates = stripLeadingRouteContext(segments, featureName);
+  }
+
+  const routeName = toCamelCase(candidates.join('_'));
+  if (routeName && routeName !== 'value') return routeName;
+
+  const fallbackWords = splitWords(operationId ?? '');
+  const verbs = new Set([
+    'get', 'fetch', 'list', 'create', 'add', 'post', 'put', 'patch', 'delete',
+    'update', 'revoke', 'cancel', 'send', 'upload', 'download', 'search',
+    'find', 'check', 'validate', 'verify', 'accept', 'reject', 'remove',
+  ]);
+  if (fallbackWords.length > 0 && verbs.has(fallbackWords[0]!)) fallbackWords.shift();
+
+  const featureWords = splitWords(featureName);
+  if (startsWithWords(fallbackWords, featureWords)) fallbackWords.splice(0, featureWords.length);
+
+  for (const segment of segments.filter((item) => /^\{[^}]+\}$/.test(item))) {
+    removeWordSequence(fallbackWords, splitWords(segment.slice(1, -1)));
+  }
+  while (fallbackWords[0] === 'by') fallbackWords.shift();
+  while (fallbackWords[fallbackWords.length - 1] === 'by') fallbackWords.pop();
+
+  const fallback = toCamelCase(fallbackWords.join('_'));
+  return fallback && fallback !== 'value' ? fallback : toCamelCase(featureName);
+}
+
+function stripLeadingRouteContext(segments: string[], featureName: string): string[] {
+  const result = [...segments];
+  const featureWords = splitWords(featureName);
+  const structural = /^(?:api|apis|swagger|openapi|v\d+)$/i;
+
+  while (result.length > 0 && structural.test(result[0]!)) result.shift();
+  while (result.length > 1) {
+    const firstWords = splitWords(result[0]!).map((word) => singularize(word));
+    if (firstWords.length === 0) {
+      result.shift();
+      continue;
+    }
+    if (featureWords.length > 0 && startsWithWords(firstWords, featureWords)) {
+      result.shift();
+      continue;
+    }
+    break;
+  }
+  if (result.length === 1 && featureWords.length > 0) {
+    const remainingWords = splitWords(result[0]!).map((word) => singularize(word));
+    if (remainingWords.length > featureWords.length && startsWithWords(remainingWords, featureWords)) {
+      result[0] = remainingWords.slice(featureWords.length).join('_');
+    }
+  }
+  return result;
+}
+
+/**
+ * Remove route/controller and path-parameter noise from response component
+ * names while preserving the meaningful schema suffix.
+ */
+function normalizeResponseModelName(
+  preferredName: string,
+  semanticName: string,
+  path: string,
+): string {
+  let words = splitWords(preferredName);
+  const segments = path.split('/').filter(Boolean);
+  const firstParameterIndex = segments.findIndex((segment) => /^\{[^}]+\}$/.test(segment));
+  let removedRouteContext = false;
+
+  if (firstParameterIndex >= 0) {
+    const routePrefixWords = segments
+      .slice(0, firstParameterIndex)
+      .flatMap((segment) => splitWords(segment));
+    if (startsWithWords(words, routePrefixWords)) {
+      words = words.slice(routePrefixWords.length);
+      removedRouteContext = routePrefixWords.length > 0;
+    }
+
+    const parameterWordGroups = segments
+      .filter((segment) => /^\{[^}]+\}$/.test(segment))
+      .map((segment) => splitWords(segment.slice(1, -1)));
+    for (const parameterWords of parameterWordGroups) {
+      const beforeRemoval = words.length;
+      removeWordSequence(words, parameterWords);
+      if (words.length !== beforeRemoval) removedRouteContext = true;
+
+      // When a route prefix already consumed the first word of a parameter
+      // (e.g. route `driver-terminal/{terminalId}`), remove the remaining `id`.
+      let overlap = 0;
+      for (let size = Math.min(routePrefixWords.length, parameterWords.length); size > 0; size -= 1) {
+        if (routePrefixWords.slice(-size).every((word, index) => word === parameterWords[index])) {
+          overlap = size;
+          break;
+        }
+      }
+      const remainder = parameterWords.slice(overlap);
+      if (remainder.length > 0 && startsWithWords(words, remainder)) {
+        words = words.slice(remainder.length);
+        removedRouteContext = true;
+      }
+    }
+  }
+
+  const verbs = new Set(['get', 'fetch', 'list', 'create', 'add', 'post', 'put', 'patch', 'delete', 'update', 'revoke', 'cancel']);
+  if (words.length > 1 && verbs.has(words[0]!)) words.shift();
+
+  const noisySuffixes = removedRouteContext
+    ? [['api', 'result'], ['response'], ['result'], ['dto'], ['model']]
+    : [];
+  for (const suffix of noisySuffixes) {
+    if (endsWithWords(words, suffix)) words = words.slice(0, -suffix.length);
+  }
+
+  const normalized = toPascalCase(words.join('_'));
+  return normalized && normalized !== 'Generated' ? normalized : toPascalCase(semanticName);
+}
+
+function startsWithWords(words: string[], prefix: string[]): boolean {
+  return prefix.length > 0 && prefix.length <= words.length
+    && prefix.every((word, index) => words[index] === word);
+}
+
+function endsWithWords(words: string[], suffix: string[]): boolean {
+  return suffix.length > 0 && suffix.length <= words.length
+    && suffix.every((word, index) => words[words.length - suffix.length + index] === word);
+}
+
+function removeWordSequence(words: string[], sequence: string[]): void {
+  if (sequence.length === 0) return;
+  for (let index = 0; index <= words.length - sequence.length; index += 1) {
+    if (sequence.every((word, offset) => words[index + offset] === word)) {
+      words.splice(index, sequence.length);
+      return;
+    }
+  }
+}
+
+function disambiguateSemanticNames(operations: OperationInput[], featureName: string): void {
+  const groups = new Map<string, OperationInput[]>();
+  for (const operation of operations) {
+    const group = groups.get(operation.semanticName) ?? [];
+    group.push(operation);
+    groups.set(operation.semanticName, group);
+  }
+
+  for (const [baseName, group] of groups) {
+    if (group.length < 2) continue;
+    const used = new Set<string>();
+    for (const operation of group) {
+      const scope = deriveRouteScope(operation.path, featureName);
+      const scopedName = scope ? `${scope}${toPascalCase(baseName)}` : `${operation.httpMethod}${toPascalCase(baseName)}`;
+      let candidate = toCamelCase(scopedName);
+      if (used.has(candidate)) candidate = toCamelCase(`${operation.httpMethod}_${baseName}`);
+      if (used.has(candidate)) candidate = toCamelCase(`${operation.name}_${operation.httpMethod}`);
+      operation.semanticName = candidate;
+      operation.endpointMemberName = candidate;
+      operation.className = toPascalCase(candidate);
+      operation.paramsBaseName = operation.className;
+      used.add(candidate);
+    }
+  }
+}
+
+function deriveRouteScope(path: string, featureName: string): string {
+  const segments = path.split('/').filter(Boolean);
+  const firstParameterIndex = segments.findIndex((segment) => /^\{[^}]+\}$/.test(segment));
+  const prefix = firstParameterIndex >= 0 ? segments.slice(0, firstParameterIndex) : segments.slice(0, -1);
+  const stripped = stripLeadingRouteContext(prefix, featureName);
+  const last = stripped[stripped.length - 1];
+  return last ? toCamelCase(last) : '';
+}
+
+function deriveDomainClassName(
+  path: string,
+  operationName: string,
+  featureName: string,
+  semanticName: string,
+): string {
+  const segments = path.split('/').filter(Boolean);
+  const firstParameterIndex = segments.findIndex((segment) => /^\{[^}]+\}$/.test(segment));
+  const hasRouteSuffix = firstParameterIndex >= 0
+    && segments.slice(firstParameterIndex + 1).some((segment) => !/^\{[^}]+\}$/.test(segment));
+  const actionOnlyNames = new Set([
+    'create', 'add', 'post', 'put', 'patch', 'delete', 'update', 'revoke',
+    'cancel', 'activate', 'deactivate', 'close', 'open', 'remove', 'upload',
+    'download', 'accept', 'reject', 'verify', 'validate', 'check',
+  ]);
+
+  if (hasRouteSuffix && !actionOnlyNames.has(semanticName.toLowerCase())) {
+    return toPascalCase(semanticName);
+  }
+  if (actionOnlyNames.has(semanticName.toLowerCase())) {
+    return buildParamsBaseName(featureName, operationName);
+  }
+
+  const words = splitWords(operationName);
+  const verbs = new Set([
+    'get', 'fetch', 'list', 'create', 'add', 'post', 'put', 'patch', 'delete',
+    'update', 'revoke', 'cancel', 'send', 'upload', 'download', 'search',
+    'find', 'check', 'validate', 'verify', 'accept', 'reject', 'remove',
+  ]);
+  if (words.length > 1 && verbs.has(words[0]!)) words.shift();
+  for (const segment of segments.filter((item) => /^\{[^}]+\}$/.test(item))) {
+    removeWordSequence(words, splitWords(segment.slice(1, -1)));
+  }
+  while (words[words.length - 1] === 'by') words.pop();
+  const normalized = toPascalCase(words.join('_'));
+  return normalized && normalized !== 'Generated' ? normalized : buildParamsBaseName(featureName, operationName);
 }
 
 function normalizeParameterNames(parameters: OperationParameter[]): OperationParameter[] {
@@ -435,6 +663,8 @@ function buildOperation(
   }
 
   const name = toCamelCase(summary.operationId || `${summary.method}_${summary.path.replace(/[{}]/g, '')}`);
+  const semanticName = deriveSemanticOperationName(summary.path, summary.operationId, featureName);
+  const className = deriveDomainClassName(summary.path, name, featureName, semanticName);
   const resolvedParameters = [
     ...asRecordArray(pathItem.parameters),
     ...asRecordArray(operation.parameters),
@@ -499,7 +729,7 @@ function buildOperation(
   const response = buildResponse(
     document,
     responseSchema,
-    name,
+    className,
     featureName,
     modelSuffix,
     entitySuffix,
@@ -516,12 +746,16 @@ function buildOperation(
     : hasGlobalSecurity
       ? document.security as unknown[]
       : undefined;
-  const paramsBaseName = buildParamsBaseName(featureName, name);
+  const paramsBaseName = className;
   return {
     name,
+    semanticName,
+    className,
     dartName: name,
     path: summary.path,
     httpMethod,
+    // Keep the underlying CancelableApiRequester key stable; only its grouped
+    // Dart getter name is normalized from the semantic route name.
     requestKey: buildRequestKey(featureName, name),
     paramsBaseName,
     ...(operationSecurity && operationSecurity.length === 0 ? { needToken: false } : {}),
@@ -531,7 +765,7 @@ function buildOperation(
     // Keep a single input as its native Dart type. Create a Params class only
     // when an operation has two or more independent inputs.
     useParamsClass: allInputs.length > 1,
-    endpointMemberName: buildEndpointMemberName(name, featureName, pathParameters),
+    endpointMemberName: toCamelCase(semanticName),
   };
 }
 
@@ -921,8 +1155,9 @@ function buildResponse(
     };
   }
 
-  const preferredName = rootComponentName(payloadSchemaInput)
-    ?? (typeof resolved.title === 'string' ? toPascalCase(resolved.title) : buildParamsBaseName(featureName, operationName));
+  const rawPreferredName = rootComponentName(payloadSchemaInput)
+    ?? (typeof resolved.title === 'string' ? toPascalCase(resolved.title) : operationName);
+  const preferredName = normalizeResponseModelName(rawPreferredName, operationName, summary.path);
   const modelBaseName = reserveModelName(preferredName, payloadSchemaInput, modelNameRegistry, warnings, summary);
   const parsedSchema = parseOpenApiResponseSchema(document, payloadSchemaInput, modelBaseName);
   if (!parsedSchema) {
@@ -1002,7 +1237,7 @@ function renderProviderMethod(operation: OperationInput, featureName: string): s
       ? `\n      body: ${operationParameterExpression(operation, rawBody)},`
       : '';
   const requestOptions = operation.needToken === false ? '\n      needToken: false,' : '';
-  return `${signature} async {\n    return _requester.request(\n      key: ApiRequestKeys.${toCamelCase(featureName)}.${buildRequestKeyMemberName(featureName, operation.name)},\n      dioConfig: DioConfig(\n${configArgs.join('\n')}\n      ),${requestBodyArgument}${requestOptions}\n    );\n  }`;
+  return `${signature} async {\n    return _requester.request(\n      key: ApiRequestKeys.${toCamelCase(featureName)}.${buildRequestKeyMemberName(featureName, operation.semanticName)},\n      dioConfig: DioConfig(\n${configArgs.join('\n')}\n      ),${requestBodyArgument}${requestOptions}\n    );\n  }`;
 }
 
 function renderBodyFieldEntry(operation: OperationInput, parameter: OperationParameter): string {
@@ -1233,7 +1468,7 @@ function renderUseCase(
   featureClassName: string,
   useCaseBaseImport: string,
 ): { content: string; imports: string[]; registration: string } {
-  const useCaseClassName = `${toPascalCase(operation.name)}UseCase`;
+  const useCaseClassName = operationUseCaseClassName(operation);
   const repositoryName = `${toCamelCase(featureClassName)}Repository`;
   const paramType = operation.useParamsClass
     ? `${operationParamsBaseName(operation)}Params`
@@ -1274,7 +1509,7 @@ function renderUseCase(
   const content = `${importHeader}\n\nclass ${useCaseClassName} extends UseCase<${returnType}, ${paramType}> {\n  final ${toPascalCase(featureClassName)}Repository ${repositoryName};\n\n  ${constructor}\n\n${body}\n}\n`;
   return {
     content,
-    imports: [`import '../domain/usecases/${toSnakeCase(operation.name)}_usecase.dart';`],
+    imports: [`import '../domain/use_cases/${operationUseCaseFileName(operation)}';`],
     registration: `    Get.lazyPut<${useCaseClassName}>(\n      () => ${useCaseClassName}(\n        Get.find<${toPascalCase(featureClassName)}Repository>(),\n      ),\n    );`,
   };
 }
@@ -1289,9 +1524,9 @@ function renderBinding(
   const apiProviderImport = `import '../data/datasources/${featureName}_api_provider.dart';`;
   const repositoryImplImport = `import '../data/repositories_impl/${featureName}_repository_impl.dart';`;
   const repositoryImport = `import '../domain/repositories/${featureName}_repository.dart';`;
-  const cancelImport = `import '../domain/usecases/cancel_${featureName}_requests_usecase.dart';`;
+  const cancelImport = `import '../domain/use_cases/cancel_${featureName}_requests_use_case.dart';`;
   const controllerImport = `import '../presentation/controllers/${featureName}_controller.dart';`;
-  const useCaseImports = unique([...imports.filter((item) => item.includes('/domain/usecases/')), cancelImport]).sort();
+  const useCaseImports = unique([...imports.filter((item) => item.includes('/domain/use_cases/')), cancelImport]).sort();
   const allImports = unique([
     "import 'package:get/get.dart';",
     apiProviderImport,
@@ -1305,7 +1540,7 @@ function renderBinding(
     `    Get.lazyPut<${featureClassName}Repository>(\n      () => ${featureClassName}RepositoryImpl(\n        apiProvider: Get.find<${featureClassName}ApiProvider>(),\n      ),\n    );`,
     ...registrations,
     `    Get.lazyPut<Cancel${featureClassName}RequestsUseCase>(\n      () => Cancel${featureClassName}RequestsUseCase(\n        Get.find<${featureClassName}Repository>(),\n      ),\n    );`,
-    `    Get.lazyPut<${featureClassName}Controller>(\n      () => ${featureClassName}Controller(\n${operations.map((operation) => `        ${toCamelCase(operation.name)}UseCase: Get.find<${toPascalCase(operation.name)}UseCase>(),`).join('\n')}\n        cancel${featureClassName}RequestsUseCase: Get.find<Cancel${featureClassName}RequestsUseCase>(),\n      ),\n    );`,
+    `    Get.lazyPut<${featureClassName}Controller>(\n      () => ${featureClassName}Controller(\n${operations.map((operation) => `        ${operationUseCaseFieldName(operation)}: Get.find<${operationUseCaseClassName(operation)}>(),`).join('\n')}\n        cancel${featureClassName}RequestsUseCase: Get.find<Cancel${featureClassName}RequestsUseCase>(),\n      ),\n    );`,
   ];
   const packageImports = allImports.filter((item) => item.includes("package:"));
   const localImports = allImports.filter((item) => !packageImports.includes(item));
@@ -1354,15 +1589,15 @@ function renderCancelUseCase(featureClassName: string): string {
 function renderController(featureClassName: string, operations: OperationInput[]): string {
   const imports = [
     "import 'package:get/get.dart';",
-    `import '../../domain/usecases/cancel_${toSnakeCase(featureClassName)}_requests_usecase.dart';`,
-    ...operations.map((operation) => `import '../../domain/usecases/${toSnakeCase(operation.name)}_usecase.dart';`),
+    `import '../../domain/use_cases/cancel_${toSnakeCase(featureClassName)}_requests_use_case.dart';`,
+    ...operations.map((operation) => `import '../../domain/use_cases/${operationUseCaseFileName(operation)}';`),
   ];
   const fields = [
-    ...operations.map((operation) => `  final ${toPascalCase(operation.name)}UseCase ${toCamelCase(operation.name)}UseCase;`),
+    ...operations.map((operation) => `  final ${operationUseCaseClassName(operation)} ${operationUseCaseFieldName(operation)};`),
     `  final Cancel${featureClassName}RequestsUseCase cancel${featureClassName}RequestsUseCase;`,
   ];
   const constructorFields = [
-    ...operations.map((operation) => `    required this.${toCamelCase(operation.name)}UseCase,`),
+    ...operations.map((operation) => `    required this.${operationUseCaseFieldName(operation)},`),
     `    required this.cancel${featureClassName}RequestsUseCase,`,
   ];
   const allImports = unique(imports);
@@ -1406,8 +1641,29 @@ function buildRequestKeyMemberName(featureName: string, operationName: string): 
 }
 
 function renderApiRequestKeyMember(operation: OperationInput, featureName: string): string {
-  const memberName = buildRequestKeyMemberName(featureName, operation.name);
+  const memberName = buildRequestKeyMemberName(featureName, operation.semanticName);
   return `String get ${memberName} => '${escapeDart(operation.requestKey)}';`;
+}
+
+function operationUseCaseBaseName(operation: OperationInput): string {
+  const method = operation.httpMethod.toLowerCase();
+  const classWords = splitWords(operation.className);
+  const classNameWithoutMethod = classWords[0] === method && classWords.length > 1
+    ? toPascalCase(classWords.slice(1).join('_'))
+    : toPascalCase(operation.className);
+  return `${toPascalCase(method)}${classNameWithoutMethod}`;
+}
+
+function operationUseCaseClassName(operation: OperationInput): string {
+  return `${operationUseCaseBaseName(operation)}UseCase`;
+}
+
+function operationUseCaseFileName(operation: OperationInput): string {
+  return `${toSnakeCase(operationUseCaseBaseName(operation))}_use_case.dart`;
+}
+
+function operationUseCaseFieldName(operation: OperationInput): string {
+  return `${toCamelCase(operationUseCaseBaseName(operation))}UseCase`;
 }
 
 function operationParamsBaseName(operation: OperationInput): string {
@@ -1523,18 +1779,6 @@ function dartLiteral(value: unknown, _type: string): string | undefined {
   return undefined;
 }
 
-
-function buildEndpointMemberName(operationName: string, featureName: string, pathParameters: OperationParameter[]): string {
-  let value = toPascalCase(operationName);
-  value = value.replace(/^(Get|Fetch|List|Create|Add|Post|Put|Patch|Delete|Update|Revoke|Cancel)/, '');
-  const feature = toPascalCase(featureName);
-  if (value.startsWith(feature) && value.length > feature.length) value = value.slice(feature.length);
-  for (const parameter of [...pathParameters].reverse()) {
-    const suffix = toPascalCase(parameter.name);
-    if (value.endsWith(suffix) && value.length > suffix.length) value = value.slice(0, -suffix.length);
-  }
-  return toCamelCase(value || operationName || 'endpoint');
-}
 
 function stripOperationVerb(value: string): string {
   const pascal = toPascalCase(value);

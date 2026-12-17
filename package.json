@@ -181,8 +181,8 @@
         },
         "dartCleanForge.useCasePath": {
           "type": "string",
-          "default": "domain/usecases",
-          "description": "Feature-relative path for the generated UseCase."
+          "default": "domain/use_cases",
+          "description": "Feature-relative path for generated UseCases. Defaults to domain/use_cases."
         },
         "dartCleanForge.viewPath": {
           "type": "string",

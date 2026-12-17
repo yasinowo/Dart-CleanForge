@@ -88,7 +88,7 @@ export async function generateFeatureFromOpenApi(
       ...config.get('featuresRoot', 'lib/features').split(/[\\/]+/).filter(Boolean),
       featureName,
     );
-    const useCaseFile = vscode.Uri.joinPath(featureRoot, 'domain', 'usecases', 'placeholder.dart');
+    const useCaseFile = vscode.Uri.joinPath(featureRoot, 'domain', 'use_cases', 'placeholder.dart');
     const useCaseBaseImport = await resolveUseCaseBaseImport(useCaseFile, config.get('swaggerUseCaseBaseImport', '../../../../core/resources/data_state.dart'));
     const availableTemplates = getOpenApiFeatureTemplates();
     let selectedTemplate = availableTemplates[0];
